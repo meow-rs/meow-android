@@ -20,8 +20,9 @@ import org.junit.Test
 
 /**
  * Fixtures under `resources/exit-ip/` are real answers recorded from each
- * service (2026-10), with the caller's address swapped for 203.0.113.7
- * (TEST-NET-3). The IPv6 and refusal fixtures are verbatim.
+ * service (2026-10; `internetdata.json` 2026-12), with the caller's address
+ * swapped for 203.0.113.7 (TEST-NET-3). The IPv6, refusal and bogon fixtures
+ * are verbatim.
  */
 class ExitIpLookupTest {
 
@@ -55,6 +56,7 @@ class ExitIpLookupTest {
     private val ipSb get() = ExitIpSource.ipSb(server.url("/ipsb"))
     private val ipwhoIs get() = ExitIpSource.ipwhoIs(server.url("/ipwho"))
     private val ipinfo get() = ExitIpSource.ipinfo(server.url("/ipinfo"))
+    private val internetData get() = ExitIpSource.internetData(server.url("/internetdata"))
 
     private fun lookup(
         vararg sources: ExitIpSource,
@@ -114,6 +116,15 @@ class ExitIpLookupTest {
     }
 
     @Test
+    fun `internetdata answer reads the location and asn blocks`() = runTest {
+        answer("/internetdata", fixture("internetdata.json"))
+
+        val exit = lookup(internetData).lookup()
+
+        assertEquals(ExitIp("203.0.113.7", "FI", "Finland", 24940, "Hetzner Online GmbH"), exit)
+    }
+
+    @Test
     fun `ipinfo org without an AS prefix is kept whole`() {
         val exit = parseIpinfo(Json.parseToJsonElement("""{"ip": "192.0.2.1", "org": "Some ISP"}""").jsonObject)
 
@@ -154,6 +165,17 @@ class ExitIpLookupTest {
 
         assertEquals("203.0.113.7", exit.ip)
         assertEquals(listOf("/ipwho", "/ipinfo"), requestedPaths())
+    }
+
+    @Test
+    fun `an internetdata bogon answer falls through to ipinfo`() = runTest {
+        answer("/internetdata", fixture("internetdata-bogon.json"))
+        answer("/ipinfo", fixture("ipinfo.json"))
+
+        val exit = lookup(internetData, ipinfo).lookup()
+
+        assertEquals("203.0.113.7", exit.ip)
+        assertEquals(listOf("/internetdata", "/ipinfo"), requestedPaths())
     }
 
     @Test
