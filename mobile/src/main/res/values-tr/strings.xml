@@ -227,7 +227,7 @@
     <string name="settings_builtin_dns_desc">Profilin DNS sunucuları yerine TCP üzerinden 119.29.29.29 ve 223.5.5.5 kullanılır</string>
     <string name="settings_builtin_dns_failed">DNS değiştirilemedi: %1$s</string>
     <string name="settings_show_exit_ip">Çıkış IP\'sini göster</string>
-    <string name="settings_show_exit_ip_desc">Ana sayfada genel IP adresinizi ip.sb, ipwho.is veya ipinfo.io üzerinden sorgular</string>
+    <string name="settings_show_exit_ip_desc">Ana sayfada genel IP adresinizi ip.sb, ipwho.is, ipinfo.io veya internetdata.io üzerinden sorgular</string>
     <string name="settings_start_on_boot">Açılışta başlat</string>
     <string name="settings_start_on_boot_desc">Telefon açıldığında VPN\'e bağlanır. Bazı telefonlarda ayrıca sistem ayarlarından Meow\'un otomatik başlatılmasına izin vermek gerekir.</string>
     <string name="boot_connect_title">Açılışta bağlanılamadı</string>
