@@ -13,6 +13,8 @@ import io.github.madeye.meow.repo.ProfileRepository
 import io.github.madeye.meow.ui.screens.home.RouteChanges
 import io.github.madeye.meow.ui.screens.providers.proxyDialersFromYaml
 import io.github.madeye.meow.vpn.VpnStateRepository
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +56,7 @@ data class ProxyGroupsUiState(
     val hasProfile: Boolean = false,
     val groups: List<ProxyGroupUi> = emptyList(),
     val expandedGroup: String? = null,
+    val refreshFailed: Boolean = false,
 )
 
 /**
@@ -69,7 +72,11 @@ class ProxyGroupsViewModel(
     private val routeChanges: RouteChanges,
 ) : ViewModel() {
 
-    private val groups = MutableStateFlow<List<ProxyGroupUi>>(emptyList())
+    private val selectedId = profiles.observeSelected().map { it?.id }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val snapshots = ProxyGroupSnapshots()
+    private val groups = MutableStateFlow(snapshots.current)
+    private var refreshJob: Job? = null
     private val expanded = MutableStateFlow<String?>(null)
 
     /** Running latency tests by group, laid over [groups] until each ends. */
@@ -81,24 +88,34 @@ class ProxyGroupsViewModel(
 
     val uiState: StateFlow<ProxyGroupsUiState> = combine(
         vpn.state,
-        profiles.observeSelected().map { it != null },
-        combine(groups, groupTests) { list, tests -> list.withTests(tests) },
+        selectedId,
+        combine(groups, groupTests) { snapshot, tests ->
+            snapshot.copy(groups = snapshot.groups.withTests(tests))
+        },
         expanded,
-    ) { state, hasProfile, groupList, expandedGroup ->
+    ) { state, profileId, snapshot, expandedGroup ->
+        val current = state == BaseService.State.Connected && profileId != null && snapshot.profileId == profileId
         ProxyGroupsUiState(
             state = state,
-            hasProfile = hasProfile,
-            groups = groupList,
+            hasProfile = profileId != null,
+            groups = if (current) snapshot.groups else emptyList(),
             expandedGroup = expandedGroup,
+            refreshFailed = current && snapshot.refreshFailed,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProxyGroupsUiState())
 
     init {
-        // They change when the user switches profile, so reload on every
-        // state transition.
         viewModelScope.launch {
-            vpn.state.collect { state ->
-                if (state == BaseService.State.Connected) loadGroups() else groups.value = emptyList()
+            combine(vpn.state, selectedId, ::Pair).collect { (state, selected) ->
+                if (!snapshots.updateProfile(state == BaseService.State.Connected, selected)) return@collect
+                refreshJob?.cancel()
+                val previousTests = testJobs.values.toList()
+                testJobs.clear()
+                previousTests.forEach { it.cancel() }
+                groupTests.value = emptyMap()
+                expanded.value = null
+                groups.value = snapshots.current
+                if (snapshots.current.profileId != null) loadGroups()
             }
         }
     }
@@ -117,14 +134,20 @@ class ProxyGroupsViewModel(
         expanded.value = if (expanded.value == group) null else group
     }
 
+    fun onRetry() {
+        loadGroups()
+    }
+
     fun onSelectNode(group: String, node: String) {
+        val profileId = selectedId.value ?: return
+        if (!isCurrentProfile(profileId)) return
         viewModelScope.launch {
             try {
                 api.selectProxy(group, node)
                 routeChanges.notifyChanged()
                 analytics.proxyNodeSelect(node)
                 // Persist the pick so it can be replayed on the next connect.
-                profiles.getSelected()?.let { profiles.saveSelectedProxy(it.id, node) }
+                if (isCurrentProfile(profileId)) profiles.saveSelectedProxy(profileId, node)
                 loadGroups()
             } catch (e: MeowApiException) {
                 // The engine is the source of truth; a failed select simply
@@ -140,7 +163,9 @@ class ProxyGroupsViewModel(
      * restarted rather than joined; other groups' tests carry on.
      */
     fun onTestGroup(group: String) {
-        val target = groups.value.firstOrNull { it.name == group } ?: return
+        val profileId = selectedId.value ?: return
+        if (!isCurrentProfile(profileId)) return
+        val target = groups.value.groups.firstOrNull { it.name == group } ?: return
         testJobs.remove(group)?.cancel()
         val members = target.nodes.map { it.name }
         groupTests.update { it + (group to GroupTestProgress.start(members)) }
@@ -157,7 +182,7 @@ class ProxyGroupsViewModel(
                 // The engine kept every result as history (and an url-test
                 // group its new pick); reload before dropping the overlay so
                 // rows don't flash their pre-test values in between.
-                loadGroups().join()
+                loadGroups()?.join()
             } finally {
                 // A superseded run must leave its successor's state alone.
                 if (testJobs[group] === self) {
@@ -170,12 +195,20 @@ class ProxyGroupsViewModel(
         job.start()
     }
 
-    private fun loadGroups(): Job {
+    private fun isCurrentProfile(profileId: Long): Boolean =
+        vpn.state.value == BaseService.State.Connected &&
+            selectedId.value == profileId && snapshots.current.profileId == profileId
+
+    private fun loadGroups(): Job? {
+        val profileId = selectedId.value ?: return null
+        if (!isCurrentProfile(profileId)) return null
+        val ticket = snapshots.beginRefresh()
+        refreshJob?.cancel()
         return viewModelScope.launch {
             // Read first: the mode decides whether GLOBAL is listed.
             val mode = loadRouteMode()
             val dialers = loadDialers()
-            groups.value = try {
+            val resultGroups = try {
                 val result = api.proxies()
                 result.visibleGroups(mode).map { group ->
                     ProxyGroupUi(
@@ -198,17 +231,20 @@ class ProxyGroupsViewModel(
                         }.sortedForGroup(group.type),
                     )
                 }
-            } catch (e: MeowApiException) {
-                // An empty group list and a failed fetch look identical on
-                // screen, so the reason has to reach logcat or it is invisible.
+            } catch (e: IOException) {
                 Timber.w(e, "loading proxy groups failed")
-                emptyList()
+                null
             }
-        }
+            if (isCurrentProfile(profileId) && snapshots.finishRefresh(ticket, resultGroups)) {
+                groups.value = snapshots.current
+            }
+        }.also { refreshJob = it }
     }
 
     private suspend fun loadDialers(): Map<String, String> = try {
         profiles.getSelected()?.yamlContent?.let(::proxyDialersFromYaml).orEmpty()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Timber.w(e, "loading proxy dialers failed")
         emptyMap()
@@ -216,7 +252,7 @@ class ProxyGroupsViewModel(
 
     private suspend fun loadRouteMode(): RouteMode? = try {
         api.configs().routeMode
-    } catch (e: MeowApiException) {
+    } catch (e: IOException) {
         Timber.w(e, "loading route mode failed")
         null
     }

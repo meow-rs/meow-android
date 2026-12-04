@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Nhóm proxy</string>
     <string name="proxy_no_groups">Không tìm thấy nhóm proxy nào.</string>
+    <string name="proxy_groups_refresh_failed">Không thể tải các nhóm proxy.</string>
+    <string name="proxy_groups_refresh_stale">Không thể làm mới. Đang hiển thị các nhóm proxy đã tải gần nhất.</string>
     <string name="proxy_no_subscription_hint">Chưa chọn gói đăng ký nào.\nHãy thêm ở thẻ Trang chủ.</string>
     <string name="proxy_groups_disconnected">Kết nối VPN ở thẻ Trang chủ để tải các nhóm proxy.</string>
     <string name="proxy_groups_connecting">Đang kết nối — các nhóm sẽ hiện khi lõi khởi động xong.</string>

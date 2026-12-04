@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">代理分组</string>
     <string name="proxy_no_groups">未找到代理分组。</string>
+    <string name="proxy_groups_refresh_failed">无法加载代理分组。</string>
+    <string name="proxy_groups_refresh_stale">刷新失败，正在显示上次加载的代理分组。</string>
     <string name="proxy_no_subscription_hint">未选择订阅\n请在首页添加</string>
     <string name="proxy_groups_disconnected">在首页连接 VPN 后将显示代理分组。</string>
     <string name="proxy_groups_connecting">正在连接，引擎启动后将显示代理分组。</string>

@@ -60,6 +60,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Proxy Groups</string>
     <string name="proxy_no_groups">No proxy groups found.</string>
+    <string name="proxy_groups_refresh_failed">Could not load proxy groups.</string>
+    <string name="proxy_groups_refresh_stale">Could not refresh. Showing the last known proxy groups.</string>
     <string name="proxy_no_subscription_hint">No subscription selected.\nAdd one on the Home tab.</string>
     <string name="proxy_groups_disconnected">Connect the VPN on the Home tab to load proxy groups.</string>
     <string name="proxy_groups_connecting">Connecting — groups appear once the engine is up.</string>
