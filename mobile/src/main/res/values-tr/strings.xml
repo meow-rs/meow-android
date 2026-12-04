@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Proxy grupları</string>
     <string name="proxy_no_groups">Proxy grubu bulunamadı.</string>
+    <string name="proxy_groups_refresh_failed">Proxy grupları yüklenemedi.</string>
+    <string name="proxy_groups_refresh_stale">Yenileme başarısız. Son bilinen proxy grupları gösteriliyor.</string>
     <string name="proxy_no_subscription_hint">Abonelik seçilmedi.\nAna sayfa sekmesinden bir abonelik ekleyin.</string>
     <string name="proxy_groups_disconnected">Proxy gruplarını yüklemek için Ana sayfa sekmesinden VPN bağlantısını kurun.</string>
     <string name="proxy_groups_connecting">Bağlanıyor — gruplar çekirdek başlayınca görünecek.</string>

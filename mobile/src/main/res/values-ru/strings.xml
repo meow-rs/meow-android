@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Группы прокси</string>
     <string name="proxy_no_groups">Группы прокси не найдены.</string>
+    <string name="proxy_groups_refresh_failed">Не удалось загрузить группы прокси.</string>
+    <string name="proxy_groups_refresh_stale">Не удалось обновить список. Показаны последние известные группы прокси.</string>
     <string name="proxy_no_subscription_hint">Подписка не выбрана.\nДобавьте её на вкладке «Главная».</string>
     <string name="proxy_groups_disconnected">Подключите VPN на вкладке «Главная», чтобы загрузить группы прокси.</string>
     <string name="proxy_groups_connecting">Подключение — группы появятся, когда запустится ядро.</string>
