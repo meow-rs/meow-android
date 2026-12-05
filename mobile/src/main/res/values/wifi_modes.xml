@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="wifi_networks">Networks</string>
+    <string name="wifi_switch_title">Switch modes by Wi-Fi</string>
+    <string name="wifi_switch_subtitle">Uses the networks below</string>
+    <string name="wifi_connected_now">Connected now</string>
+    <string name="wifi_connected_unnamed">Wi-Fi connected</string>
+    <string name="wifi_remembered">Remembered</string>
+    <string name="wifi_empty">No remembered networks yet</string>
+    <string name="wifi_no_other_remembered">No other remembered networks</string>
+    <string name="wifi_everywhere_else">Everywhere else</string>
+    <string name="wifi_everywhere_detail">Mobile data and other Wi-Fi</string>
+    <string name="wifi_add">Add a network by name</string>
+    <string name="wifi_name">Exact Wi-Fi name</string>
+    <string name="wifi_name_invalid">Enter a valid Wi-Fi name of up to 32 UTF-8 bytes.</string>
+    <string name="wifi_name_duplicate">A network with this name is already remembered.</string>
+    <string name="wifi_mode_label">Mode on this network</string>
+    <string name="wifi_forget">Forget this network</string>
+    <string name="wifi_done">Done</string>
+    <string name="wifi_remember">Remember</string>
+    <string name="wifi_not_now">Not now</string>
+    <string name="wifi_remembered_here">%1$s · %2$s is remembered here</string>
+    <string name="wifi_for_now">%1$s for now on %2$s</string>
+    <string name="wifi_when_rejoin">%1$s again when you rejoin</string>
+    <string name="wifi_until_leave">%1$s until you leave %2$s</string>
+    <string name="wifi_undo">Undo</string>
+    <string name="wifi_suggestion">Use %1$s every time you join %2$s?</string>
+    <string name="wifi_suggestion_elsewhere">Everywhere else keeps %1$s. You can change this later in Networks.</string>
+    <string name="wifi_fix">Fix</string>
+    <string name="wifi_location_off">Can\'t see the Wi-Fi name: Location is off</string>
+    <string name="wifi_location_denied">Can\'t see the Wi-Fi name: Access denied</string>
+    <string name="wifi_background_missing">Can\'t see the Wi-Fi name: Background access missing</string>
+    <string name="wifi_name_unavailable">Can\'t see the Wi-Fi name</string>
+    <string name="wifi_action_failed">Could not update Wi-Fi modes</string>
+    <string name="wifi_permission_title">Let Meow read the Wi-Fi name</string>
+    <string name="wifi_permission_body">Android only shares the name of the connected Wi-Fi with apps allowed to use location. Meow reads that name to pick your mode, and nothing else.</string>
+    <string name="wifi_no_coordinates">No location or coordinates</string>
+    <string name="wifi_no_scanning">No scanning of nearby networks</string>
+    <string name="wifi_local_only">Your networks stay on this phone</string>
+    <string name="wifi_permission_step_one">Allow location while using Meow</string>
+    <string name="wifi_permission_step_two">Pick \"Allow all the time\", so modes switch while Meow runs in the background</string>
+    <string name="wifi_continue">Continue</string>
+</resources>

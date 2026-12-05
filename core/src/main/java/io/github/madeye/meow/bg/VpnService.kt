@@ -82,7 +82,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override fun onRevoke() = stopRunner()
 
-    override fun killProcesses(scope: CoroutineScope) {
+    override suspend fun killProcesses(scope: CoroutineScope) {
         underlying?.stop()
         underlying = null
         networkChanges?.stop()
@@ -244,6 +244,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override fun onDestroy() {
         super.onDestroy()
+        data.closeWifiModes()
         data.binder.close()
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Code
@@ -63,6 +64,7 @@ fun SettingsScreen(
     state: SettingsUiState,
     contentPadding: PaddingValues,
     onPerAppProxy: () -> Unit,
+    onNetworks: () -> Unit,
     onShowExitIpChange: (Boolean) -> Unit,
     onBuiltinDnsChange: (Boolean) -> Unit,
     onStartOnBootChange: (Boolean) -> Unit,
@@ -126,6 +128,8 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         SectionHeader(stringResource(R.string.settings_network))
         GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+            NavRow(stringResource(R.string.wifi_networks), Icons.Filled.Wifi, onNetworks)
+            HorizontalDivider(color = MaterialTheme.meow.border)
             // The subtitle names the catch: phones whose system keeps apps
             // from starting at boot need meow allowed there too.
             SwitchRow(

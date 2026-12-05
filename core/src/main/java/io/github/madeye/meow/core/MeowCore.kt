@@ -25,6 +25,10 @@ object MeowCore {
      */
     external fun nativeSetBuiltinDns(builtinDns: Boolean): Int
 
+    external fun nativeEngineSession(): Long
+    external fun nativeEngineMode(): String?
+    external fun nativeSetSessionMode(session: Long, mode: String): Boolean
+
     /** The running engine's API secret; empty when it is stopped or has none. */
     external fun nativeApiSecret(): String?
     /**

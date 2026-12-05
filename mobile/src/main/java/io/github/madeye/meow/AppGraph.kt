@@ -153,7 +153,7 @@ object AppGraph {
         override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
             when (modelClass) {
                 HomeViewModel::class.java ->
-                    HomeViewModel(vpn, profiles, api, analytics, routeModes, routeChanges)
+                    HomeViewModel(vpn, profiles, analytics, routeModes, routeChanges)
 
                 ExitIpViewModel::class.java -> ExitIpViewModel(
                     lookup = exitIpLookup::lookup,

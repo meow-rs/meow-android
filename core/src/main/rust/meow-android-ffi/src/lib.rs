@@ -38,6 +38,7 @@ use meow_common::TunnelMode;
 use meow_config::proxy_provider::ProxyProvider;
 use meow_tunnel::Tunnel;
 use parking_lot::{Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use tokio::sync::broadcast;
 use tracing_subscriber::filter::LevelFilter;
@@ -81,6 +82,8 @@ pub(crate) fn get_runtime() -> &'static tokio::runtime::Runtime {
 }
 
 pub(crate) struct EngineState {
+    session_id: u64,
+    raw_config: Arc<RwLock<meow_config::raw::RawConfig>>,
     pub(crate) tunnel: Tunnel,
     /// The API server's secret (see `engine::api_secret`); empty for none.
     api_secret: String,
@@ -94,6 +97,7 @@ pub(crate) struct EngineState {
     _handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 pub(crate) static ENGINE: Mutex<Option<EngineState>> = Mutex::new(None);
 pub(crate) static HOME_DIR: Mutex<Option<String>> = Mutex::new(None);
 // Overwritten on every engine start (and cleared on stop) so tun2socks' DNS
@@ -420,7 +424,7 @@ async fn start_engine_async(
             // No config path: the app restarts the engine to apply a config,
             // and `PUT /configs` must not persist into the stripped copy.
             None,
-            raw_config,
+            Arc::clone(&raw_config),
             log_tx,
             Arc::clone(&proxy_providers),
             rule_providers,
@@ -452,6 +456,8 @@ async fn start_engine_async(
     // Last: a start that fails from here on is recorded as a failed stop.
     meow_common::logbook::engine_started(&config_source);
     Ok(EngineState {
+        session_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+        raw_config,
         tunnel,
         api_secret,
         tun_ipv6,
@@ -574,6 +580,60 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeSetBuiltin
             -1
         }
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeEngineSession(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    ENGINE
+        .lock()
+        .as_ref()
+        .map_or(0, |state| state.session_id as jlong)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeEngineMode(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let mode = ENGINE.lock().as_ref().map(|state| state.tunnel.mode());
+    mode.and_then(|mode| env.new_string(mode.to_string()).ok())
+        .map_or(std::ptr::null_mut(), |mode| mode.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeSetSessionMode(
+    mut env: JNIEnv,
+    _class: JClass,
+    session: jlong,
+    raw_mode: JString,
+) -> jboolean {
+    let Ok(raw) = env.get_string(&raw_mode) else {
+        return JNI_FALSE;
+    };
+    let raw: String = raw.into();
+    let Ok(mode) = raw.parse::<TunnelMode>() else {
+        return JNI_FALSE;
+    };
+    get_runtime().block_on(async {
+        let _lane = meow_api::routes::CONFIG_MUTATION.lock().await;
+        let engine = ENGINE.lock();
+        let Some(state) = engine
+            .as_ref()
+            .filter(|state| state.session_id == session as u64)
+        else {
+            return JNI_FALSE;
+        };
+        if state.tunnel.mode() != mode {
+            state.tunnel.set_mode(mode);
+            state.raw_config.write().mode = Some(mode.to_string());
+            // Same policy as the Home picker and DELETE /connections.
+            state.tunnel.statistics().close_all_connections();
+        }
+        JNI_TRUE
+    })
 }
 
 /// Empty means "keep the config's `mode:`". An unknown value is logged and

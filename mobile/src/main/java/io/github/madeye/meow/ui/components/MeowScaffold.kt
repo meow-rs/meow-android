@@ -31,6 +31,7 @@ fun MeowScaffold(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
+    snackbarHost: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Box(
@@ -56,6 +57,7 @@ fun MeowScaffold(
                 )
             },
             bottomBar = bottomBar,
+            snackbarHost = snackbarHost,
             content = content,
         )
     }
