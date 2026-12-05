@@ -5,18 +5,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CloudOff
@@ -27,11 +24,7 @@ import androidx.compose.material.icons.filled.VpnKeyOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,7 +37,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.madeye.meow.R
 import io.github.madeye.meow.api.RouteMode
 import io.github.madeye.meow.bg.BaseService
@@ -53,6 +45,8 @@ import io.github.madeye.meow.traffic.TrafficRow
 import io.github.madeye.meow.ui.components.GlassCard
 import io.github.madeye.meow.ui.components.NavRow
 import io.github.madeye.meow.ui.screens.trafficdetails.TrafficDetailsUiState
+import io.github.madeye.meow.ui.screens.networks.ModeSegments
+import io.github.madeye.meow.ui.screens.networks.WifiHomeContext
 import io.github.madeye.meow.ui.theme.meow
 
 /**
@@ -84,6 +78,10 @@ fun HomeScreen(
     onOpenTraffic: (TrafficGroup) -> Unit,
     onOpenTrafficRow: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
+    onNetworks: () -> Unit = {},
+    onRememberWifi: () -> Unit = {},
+    onDismissWifi: () -> Unit = {},
+    onFixWifi: () -> Unit = {},
 ) {
     val offlineHint = stringResource(R.string.settings_engine_offline)
 
@@ -100,7 +98,9 @@ fun HomeScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { StatusCard(state = state, onToggle = onToggle, onSelectRouteMode = onSelectRouteMode) }
+        item {
+            StatusCard(state, onToggle, onSelectRouteMode, onNetworks, onRememberWifi, onDismissWifi, onFixWifi)
+        }
 
         // The switch stays disabled until a profile is selected, and the list
         // to pick one from is on the Subscriptions page, so point there.
@@ -156,10 +156,14 @@ fun HomeScreen(
  * as during one.
  */
 @Composable
-private fun StatusCard(
+internal fun StatusCard(
     state: HomeUiState,
     onToggle: (Boolean) -> Unit,
     onSelectRouteMode: (RouteMode) -> Unit,
+    onNetworks: () -> Unit,
+    onRememberWifi: () -> Unit,
+    onDismissWifi: () -> Unit,
+    onFixWifi: () -> Unit,
 ) {
     val colors = MaterialTheme.meow
     val label = stringResource(
@@ -223,8 +227,12 @@ private fun StatusCard(
             mode = state.routeMode,
             // Usable while disconnected too: the pick applies on the next connect.
             enabled = !state.isBusy,
+            remembered = state.wifiMode?.let {
+                it.config.enabled && it.remembered != null && it.overrideMode == null && it.modeApplied
+            } == true,
             onSelect = onSelectRouteMode,
         )
+        state.wifiMode?.let { WifiHomeContext(it, onNetworks, onRememberWifi, onDismissWifi, onFixWifi) }
     }
 }
 
@@ -255,7 +263,7 @@ private fun NoProfileCard(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun RouteModePicker(mode: RouteMode, enabled: Boolean, onSelect: (RouteMode) -> Unit) {
+private fun RouteModePicker(mode: RouteMode, enabled: Boolean, remembered: Boolean, onSelect: (RouteMode) -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -271,38 +279,6 @@ private fun RouteModePicker(mode: RouteMode, enabled: Boolean, onSelect: (RouteM
             )
         }
         Spacer(Modifier.height(10.dp))
-        // Three segments leave ~75dp per label on a 360dp phone, so the fill
-        // marks the selection rather than a checkmark (which would take 26dp),
-        // and a label that still does not fit (Russian "Глобальный") shrinks
-        // instead of wrapping into a taller segment. Each segment otherwise
-        // takes its own label's height, and Burmese lines are taller than the
-        // Latin "Global" between them, so all three fill the tallest.
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            RouteMode.entries.forEachIndexed { index, entry ->
-                SegmentedButton(
-                    selected = mode == entry,
-                    onClick = { if (mode != entry) onSelect(entry) },
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(index, RouteMode.entries.size),
-                    modifier = Modifier.fillMaxHeight().testTag("route_mode_${entry.wire}"),
-                    icon = {},
-                ) {
-                    Text(
-                        stringResource(
-                            when (entry) {
-                                RouteMode.Rule -> R.string.route_mode_rule
-                                RouteMode.Global -> R.string.route_mode_global
-                                RouteMode.Direct -> R.string.route_mode_direct
-                            },
-                        ),
-                        maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(
-                            minFontSize = 10.sp,
-                            maxFontSize = LocalTextStyle.current.fontSize,
-                        ),
-                    )
-                }
-            }
-        }
+        ModeSegments(mode, enabled, remembered, onSelect)
     }
 }

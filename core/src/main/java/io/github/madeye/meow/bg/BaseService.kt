@@ -16,6 +16,9 @@ import io.github.madeye.meow.aidl.SessionStats
 import io.github.madeye.meow.aidl.TrafficStats
 import io.github.madeye.meow.core.MeowCore
 import io.github.madeye.meow.utils.Action
+import io.github.madeye.meow.preference.WifiModeCommand
+import io.github.madeye.meow.preference.WifiModeState
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +58,13 @@ object BaseService {
         var closeReceiverRegistered = false
         val binder = Binder(this)
         var connectingJob: Job? = null
+        private val wifiModesDelegate = lazy {
+            WifiModesRuntime((service as Context).applicationContext, binder::wifiModeChanged)
+        }
+        internal val wifiModes by wifiModesDelegate
+        internal fun closeWifiModes() {
+            if (wifiModesDelegate.isInitialized()) wifiModes.close()
+        }
 
         /**
          * A reload arrived mid-start; [Interface.reloadIfChanged] runs again
@@ -107,7 +117,20 @@ object BaseService {
         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
         override fun getProfileName(): String = data?.meowInstance?.profileName ?: "Idle"
 
-        override fun registerCallback(cb: IMeowServiceCallback) { callbacks.register(cb) }
+        override fun registerCallback(cb: IMeowServiceCallback) {
+            callbacks.register(cb)
+            launch { data?.wifiModes?.sendSnapshot() }
+        }
+
+        override fun wifiModeCommand(command: String): String = runBlocking {
+            val request = runCatching { Json.decodeFromString<WifiModeCommand>(command) }.getOrNull()
+            (request?.let { data?.wifiModes?.command(it) } ?: WifiModeCommand.Result.Failed).name
+        }
+
+        internal fun wifiModeChanged(state: WifiModeState) = launch {
+            val snapshot = Json.encodeToString(state)
+            broadcast { it.wifiModeChanged(snapshot) }
+        }
 
         private fun broadcast(work: (IMeowServiceCallback) -> Unit) {
             val count = callbacks.beginBroadcast()
@@ -125,6 +148,7 @@ object BaseService {
                 delay(bandwidthListeners.values.minOrNull() ?: return)
                 val instance = data?.meowInstance ?: continue
                 if (data?.state != State.Connected || bandwidthListeners.isEmpty()) continue
+                data?.wifiModes?.refresh()
                 val stats = instance.requestTrafficUpdate()
                 broadcast { item ->
                     if (bandwidthListeners.contains(item.asBinder())) {
@@ -262,7 +286,7 @@ object BaseService {
             }
         }
 
-        fun killProcesses(scope: CoroutineScope) {
+        suspend fun killProcesses(scope: CoroutineScope) {
             data.meowInstance?.stop()
             data.meowInstance = null
         }
@@ -335,7 +359,7 @@ object BaseService {
             }
             notification.setProfileName(profile.name)
 
-            data.meowInstance = MeowInstance(profile)
+            data.meowInstance = MeowInstance(profile, data.wifiModes)
 
             if (!data.closeReceiverRegistered) {
                 ContextCompat.registerReceiver(this, data.closeReceiver, IntentFilter().apply {

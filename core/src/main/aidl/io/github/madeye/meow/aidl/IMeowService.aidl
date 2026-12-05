@@ -26,4 +26,5 @@ interface IMeowService {
     // The running session's start time and its traffic per kind of network;
     // null while no engine is up.
     SessionStats getSessionStats();
+    String wifiModeCommand(String command);
 }

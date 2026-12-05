@@ -2,10 +2,12 @@ package io.github.madeye.meow.bg
 
 import android.content.Context
 import android.net.Network
+import android.net.NetworkCapabilities
 import io.github.madeye.meow.Core
 import io.github.madeye.meow.aidl.SessionStats
 import io.github.madeye.meow.aidl.TrafficStats
 import io.github.madeye.meow.core.MeowCore
+import io.github.madeye.meow.api.RouteMode
 import io.github.madeye.meow.database.ClashProfile
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsStore
@@ -18,7 +20,9 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 
-class MeowInstance(val profile: ClashProfile) {
+class MeowInstance internal constructor(val profile: ClashProfile, private val wifiModes: WifiModesRuntime?) {
+    constructor(profile: ClashProfile) : this(profile, null)
+
     val profileName: String get() = profile.name
 
     companion object {
@@ -71,6 +75,7 @@ class MeowInstance(val profile: ClashProfile) {
 
     // Set once the engine is up, for the Statistics screen; see sessionStats.
     @Volatile private var meter: NetworkTrafficMeter? = null
+    private var engineSession = 0L
     private var networks: DefaultNetwork? = null
 
     // JNI startup blocks while loading remote proxy/rule providers. Keep it
@@ -117,7 +122,7 @@ class MeowInstance(val profile: ClashProfile) {
         }
         val meter = NetworkTrafficMeter(startedAt = System.currentTimeMillis())
         var outbound: Network? = null
-        networks = DefaultNetwork(context) { network, capabilities ->
+        fun networkChanged(network: Network?, capabilities: NetworkCapabilities?) {
             // Every network change also re-reads the zone: one that moves
             // the device to another is, more often than not, a trip.
             pushTimeZone()
@@ -129,7 +134,7 @@ class MeowInstance(val profile: ClashProfile) {
                 MeowCore.nativeGetUploadTraffic(),
                 MeowCore.nativeGetDownloadTraffic(),
             )
-            if (network == null) return@DefaultNetwork
+            if (network == null) return
             // What the engine opened on the network before (connections,
             // pooled and QUIC sessions, DNS upstreams) is cut off with it or
             // left on a network no longer in use: it is torn down for the
@@ -138,7 +143,16 @@ class MeowInstance(val profile: ClashProfile) {
                 MeowCore.nativeResetOutbound(network.describe(capabilities))
             }
             outbound = network
-        }.also { it.start() }
+        }
+        if (wifiModes == null) {
+            networks = DefaultNetwork(context, onNetwork = ::networkChanged).also { it.start() }
+        } else {
+            engineSession = MeowCore.nativeEngineSession()
+            val configured = RouteMode.configured(profile.yamlContent)
+            val bootMode = MeowCore.nativeEngineMode()?.let(RouteMode::fromWire) ?: configured
+            val profileMode = if (routeMode.isEmpty()) bootMode else configured
+            wifiModes.attach(engineSession, profileMode, bootMode, ::networkChanged)
+        }
         this@MeowInstance.meter = meter
         // Before the service reports Connected, which is when the UI starts
         // calling the API. Should the write fail, the VPN still runs; only the
@@ -174,7 +188,8 @@ class MeowInstance(val profile: ClashProfile) {
         Timber.d("MeowInstance: tun2socks started")
     }
 
-    fun stop() {
+    suspend fun stop() {
+        wifiModes?.detach(engineSession)
         networks?.stop()
         networks = null
         meter = null

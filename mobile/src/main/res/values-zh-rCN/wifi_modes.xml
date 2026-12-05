@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wifi_networks">网络</string>
+    <string name="wifi_switch_title">按 Wi-Fi 切换模式</string>
+    <string name="wifi_switch_subtitle">使用下方记住的网络</string>
+    <string name="wifi_connected_now">当前已连接</string>
+    <string name="wifi_connected_unnamed">已连接 Wi-Fi</string>
+    <string name="wifi_remembered">已记住的网络</string>
+    <string name="wifi_empty">尚未记住任何网络</string>
+    <string name="wifi_no_other_remembered">没有其他已记住的网络</string>
+    <string name="wifi_everywhere_else">其他网络</string>
+    <string name="wifi_everywhere_detail">移动数据与其他 Wi-Fi</string>
+    <string name="wifi_add">按名称添加网络</string>
+    <string name="wifi_name">准确的 Wi-Fi 名称</string>
+    <string name="wifi_name_invalid">请输入有效的 Wi-Fi 名称，UTF-8 编码最多 32 字节。</string>
+    <string name="wifi_name_duplicate">已记住同名网络。</string>
+    <string name="wifi_mode_label">在此网络上的模式</string>
+    <string name="wifi_forget">忘记此网络</string>
+    <string name="wifi_done">完成</string>
+    <string name="wifi_remember">记住</string>
+    <string name="wifi_not_now">暂不</string>
+    <string name="wifi_remembered_here">%1$s · 已记住%2$s模式</string>
+    <string name="wifi_for_now">在 %2$s 上暂用%1$s模式</string>
+    <string name="wifi_when_rejoin">重新加入时恢复%1$s模式</string>
+    <string name="wifi_until_leave">离开 %2$s 前使用%1$s模式</string>
+    <string name="wifi_undo">撤销</string>
+    <string name="wifi_suggestion">每次加入 %2$s 时都用%1$s模式吗？</string>
+    <string name="wifi_suggestion_elsewhere">其他网络仍使用%1$s模式。你可以稍后在「网络」中修改。</string>
+    <string name="wifi_fix">修复</string>
+    <string name="wifi_location_off">无法读取 Wi-Fi 名称：定位服务已关闭</string>
+    <string name="wifi_location_denied">无法读取 Wi-Fi 名称：定位权限未授予</string>
+    <string name="wifi_background_missing">无法读取 Wi-Fi 名称：缺少后台定位权限</string>
+    <string name="wifi_name_unavailable">无法读取 Wi-Fi 名称</string>
+    <string name="wifi_action_failed">无法更新 Wi-Fi 模式</string>
+    <string name="wifi_permission_title">允许 Meow 读取 Wi-Fi 名称</string>
+    <string name="wifi_permission_body">Android 仅向获得定位权限的应用提供当前连接的 Wi-Fi 名称。Meow 只读取该名称来选择模式。</string>
+    <string name="wifi_no_coordinates">不读取位置或坐标</string>
+    <string name="wifi_no_scanning">不扫描附近网络</string>
+    <string name="wifi_local_only">你的网络名称只保存在本机</string>
+    <string name="wifi_permission_step_one">选择「仅在使用 Meow 时允许」</string>
+    <string name="wifi_permission_step_two">选择「始终允许」，Meow 在后台运行时也能切换模式</string>
+    <string name="wifi_continue">继续</string>
+</resources>
