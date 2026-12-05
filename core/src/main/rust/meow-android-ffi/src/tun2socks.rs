@@ -28,18 +28,24 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
-use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tracing::{trace, warn};
 
 type UdpMsg = (Vec<u8>, SocketAddr, SocketAddr);
 type AnyIpPktFrame = Vec<u8>;
-type FlowTasks = Arc<Mutex<Vec<JoinHandle<()>>>>;
+type FlowTasks = Mutex<Vec<JoinHandle<()>>>;
 type NatKey = (SocketAddr, SocketAddr);
 /// The NAT session each running reply reader serves, by NAT key. Holding the
 /// session (not just the key) lets a replacement session get its own reader
 /// while the evicted one's reader is still winding down.
-type ReplyReaders = Arc<Mutex<HashMap<NatKey, Arc<UdpSession>>>>;
+type ReplyReaders = Arc<Mutex<HashMap<NatKey, ReplyReader>>>;
+
+struct ReplyReader {
+    session: Arc<UdpSession>,
+    // The reader drops its sender after cleaning up the NAT entry.
+    closed: watch::Receiver<()>,
+}
 
 static TUN2SOCKS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TUN2SOCKS_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -54,6 +60,8 @@ const TUN2SOCKS_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const DNS_BURST_CAP: usize = 256;
 const DNS_TASK_TIMEOUT: Duration = Duration::from_secs(5);
 static DNS_CAP_LOG_LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+const UDP_FLOW_QUEUE_CAP: usize = 64;
 
 /// How often a UDP reply reader checks whether its session is still live.
 /// A DIRECT session's read never ends on its own, so this bounds how long a
@@ -154,16 +162,20 @@ async fn run_tun2socks(fd: RawFd) -> io::Result<()> {
     let (udp_write, mut udp_read) = udp_socket.split();
 
     let (udp_reply_tx, mut udp_reply_rx) = mpsc::channel::<UdpMsg>(256);
-    let reply_readers: ReplyReaders = Arc::new(Mutex::new(HashMap::new()));
+    let udp = Arc::new(UdpDispatch {
+        queues: Mutex::new(HashMap::new()),
+        reply_tx: udp_reply_tx,
+        reply_readers: Arc::new(Mutex::new(HashMap::new())),
+        reply_tasks: FlowTasks::default(),
+    });
 
     let (stack_ingress_tx, mut stack_ingress_rx) = mpsc::channel::<AnyIpPktFrame>(256);
     let (egress_tx, mut egress_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let dns_sem = Arc::new(Semaphore::new(DNS_BURST_CAP));
-    let flow_tasks: FlowTasks = Arc::new(Mutex::new(Vec::new()));
+    let flow_tasks = Arc::new(FlowTasks::default());
 
     let egress_tx_lwip = egress_tx.clone();
-    let udp_reply_tx_lwip = udp_reply_tx.clone();
-    let reply_readers_lwip = reply_readers.clone();
+    let udp_lwip = udp.clone();
     let flow_tasks_lwip = flow_tasks.clone();
     let flow_tasks_dns = flow_tasks.clone();
     // lwip's Rust listener/socket wrappers are backed by C callbacks that
@@ -212,12 +224,7 @@ async fn run_tun2socks(fd: RawFd) -> io::Result<()> {
                 udp_pkt = udp_read.next() => {
                     match udp_pkt {
                         Some((payload, src, dst)) => {
-                            let reply_tx = udp_reply_tx_lwip.clone();
-                            let readers = reply_readers_lwip.clone();
-                            let handle = tokio::spawn(async move {
-                                dispatch_udp(payload, src, dst, reply_tx, readers).await;
-                            });
-                            track_flow_task(&flow_tasks_lwip, handle);
+                            udp_lwip.enqueue((src, dst), payload, &flow_tasks_lwip);
                         }
                         None => break,
                     }
@@ -370,9 +377,14 @@ async fn run_tun2socks(fd: RawFd) -> io::Result<()> {
     let _ = tun_reader_handle.await;
 
     abort_flow_tasks(&flow_tasks).await;
-    drop(udp_reply_tx);
     let _ = lwip_handle.await;
     abort_flow_tasks(&flow_tasks).await;
+    // Closing lwIP's reply receiver wakes idle readers as well as active
+    // ones. No dispatch task can start another reader after the joins above.
+    let reply_tasks = std::mem::take(&mut *udp.reply_tasks.lock());
+    for reader in reply_tasks {
+        let _ = reader.await;
+    }
     tun_writer_handle.abort();
     let _ = tun_writer_handle.await;
 
@@ -497,16 +509,70 @@ impl ProxyConn for NetstackConn {}
 // UDP dispatch
 // ---------------------------------------------------------------------------
 
-async fn dispatch_udp(
-    payload: Vec<u8>,
-    src: SocketAddr,
-    dst: SocketAddr,
+struct UdpDispatch {
+    // Keyed by the addresses from lwIP, before fake-IP rewriting or DNS.
+    queues: Mutex<HashMap<NatKey, mpsc::Sender<Vec<u8>>>>,
     reply_tx: mpsc::Sender<UdpMsg>,
     reply_readers: ReplyReaders,
-) {
-    let Some(tunnel) = engine::tunnel() else {
-        return;
-    };
+    reply_tasks: FlowTasks,
+}
+
+impl UdpDispatch {
+    fn enqueue(self: &Arc<Self>, key: NatKey, payload: Vec<u8>, flow_tasks: &FlowTasks) {
+        let mut queues = self.queues.lock();
+        let payload = if let Some(tx) = queues.get(&key) {
+            match tx.try_send(payload) {
+                Err(mpsc::error::TrySendError::Closed(payload)) => payload,
+                // A full queue only loses the new datagram.
+                _ => return,
+            }
+        } else {
+            payload
+        };
+        let (tx, rx) = mpsc::channel(UDP_FLOW_QUEUE_CAP);
+        queues.insert(key, tx);
+        let udp = Arc::clone(self);
+        track_flow_task(flow_tasks, tokio::spawn(udp.run(key, payload, rx)));
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        key: NatKey,
+        mut payload: Vec<u8>,
+        mut rx: mpsc::Receiver<Vec<u8>>,
+    ) {
+        loop {
+            if let Some(mut closed) = dispatch_udp(payload, key, &self).await {
+                tokio::select! {
+                    next = rx.recv() => {
+                        let Some(next) = next else { return };
+                        payload = next;
+                        continue;
+                    }
+                    _ = closed.changed() => {}
+                }
+            }
+            // The association ended or setup failed. Under the same lock as
+            // enqueue, either take the next queued packet (which can redial)
+            // or retire the empty queue so the next arrival starts a worker.
+            let mut queues = self.queues.lock();
+            match rx.try_recv() {
+                Ok(next) => payload = next,
+                Err(_) => {
+                    queues.remove(&key);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn dispatch_udp(
+    payload: Vec<u8>,
+    (src, dst): NatKey,
+    udp: &UdpDispatch,
+) -> Option<watch::Receiver<()>> {
+    let tunnel = engine::tunnel()?;
     let inner = tunnel.inner();
 
     let mut metadata = Metadata {
@@ -527,15 +593,13 @@ async fn dispatch_udp(
         inner.pre_handle_metadata(&mut metadata),
         meow_tunnel::PreHandleVerdict::Drop
     ) {
-        return;
+        return None;
     }
     inner.pre_resolve(&mut metadata).await;
     if metadata.dst_ip.is_none() && !metadata.host.is_empty() {
         metadata.dst_ip = inner.resolver().resolve_ip_real(&metadata.host).await;
     }
-    let Some(resolved_ip) = metadata.dst_ip else {
-        return;
-    };
+    let resolved_ip = metadata.dst_ip?;
     let key = (src, SocketAddr::new(resolved_ip, metadata.dst_port));
 
     // Rules run once per flow, on the packet that opens its session; the
@@ -549,40 +613,39 @@ async fn dispatch_udp(
 
     meow_tunnel::udp::handle_udp(inner, &payload, src, metadata).await;
 
-    let Some(session) = inner.nat_table.get(&key).map(|r| Arc::clone(r.value())) else {
-        return;
-    };
+    let session = inner.nat_table.get(&key).map(|r| Arc::clone(r.value()))?;
+    let mut readers = udp.reply_readers.lock();
+    if let Some(reader) = readers
+        .get(&key)
+        .filter(|reader| Arc::ptr_eq(&reader.session, &session))
     {
-        let mut readers = reply_readers.lock();
-        if readers
-            .get(&key)
-            .is_some_and(|served| Arc::ptr_eq(served, &session))
-        {
-            return;
-        }
-        readers.insert(key, Arc::clone(&session));
+        return Some(reader.closed.clone());
     }
-
-    spawn_udp_reply_reader(
+    let (alive, closed) = watch::channel(());
+    readers.insert(
         key,
-        session,
-        src,
-        dst,
-        reply_tx,
-        reply_readers,
-        Arc::clone(inner),
+        ReplyReader {
+            session: Arc::clone(&session),
+            closed: closed.clone(),
+        },
     );
+    track_flow_task(
+        &udp.reply_tasks,
+        spawn_udp_reply_reader(key, session, (src, dst), udp, Arc::clone(inner), alive),
+    );
+    Some(closed)
 }
 
 fn spawn_udp_reply_reader(
     key: NatKey,
     session: Arc<UdpSession>,
-    app_src: SocketAddr,
-    app_dst: SocketAddr,
-    reply_tx: mpsc::Sender<UdpMsg>,
-    reply_readers: ReplyReaders,
+    (app_src, app_dst): NatKey,
+    udp: &UdpDispatch,
     tunnel_inner: Arc<meow_tunnel::tunnel::TunnelInner>,
-) {
+    alive: watch::Sender<()>,
+) -> JoinHandle<()> {
+    let reply_tx = udp.reply_tx.clone();
+    let reply_readers = udp.reply_readers.clone();
     tokio::spawn(async move {
         let relay = relay_udp_replies(&session, app_src, app_dst, &reply_tx);
         tokio::pin!(relay);
@@ -594,6 +657,7 @@ fn spawn_udp_reply_reader(
         loop {
             tokio::select! {
                 () = &mut relay => break,
+                () = reply_tx.closed() => break,
                 _ = check.tick() => {
                     // Stop once the session left the NAT table (swept, failed
                     // a write, flushed) or went idle both ways.
@@ -615,11 +679,12 @@ fn spawn_udp_reply_reader(
         let mut readers = reply_readers.lock();
         if readers
             .get(&key)
-            .is_some_and(|served| Arc::ptr_eq(served, &session))
+            .is_some_and(|reader| Arc::ptr_eq(&reader.session, &session))
         {
             readers.remove(&key);
         }
-    });
+        drop(alive);
+    })
 }
 
 // Keep a single in-place read for stream-framed adapters. A full-size buffer
@@ -635,7 +700,11 @@ async fn relay_udp_replies(
         // Replies are activity too: refresh the NAT sweeper's idle clock.
         session.touch();
         let msg: UdpMsg = (buf[..n].to_vec(), app_dst, app_src);
-        if reply_tx.try_send(msg).is_err() {
+        // Backpressure loses this datagram without ending the association.
+        if matches!(
+            reply_tx.try_send(msg),
+            Err(mpsc::error::TrySendError::Closed(_))
+        ) {
             break;
         }
     }
@@ -830,6 +899,10 @@ mod tests {
 
     use super::*;
     use crate::test_support::{dns_query, from_the_profile_nameserver, txt_nameserver, SERIAL};
+    use std::collections::HashSet;
+    use std::net::{SocketAddrV4, UdpSocket};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixDatagram;
     use std::time::Instant;
 
     struct ReplyConn {
@@ -921,8 +994,6 @@ mod tests {
         let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, fds.as_mut_ptr()) };
         assert_eq!(rc, 0);
         start(fds[0], 0).unwrap();
-        // Let the reader get as far as waiting for the fd.
-        std::thread::sleep(Duration::from_millis(200));
         (fds[0], fds[1])
     }
 
@@ -932,6 +1003,434 @@ mod tests {
             libc::close(tun);
             libc::close(peer);
         }
+    }
+
+    struct UdpTun {
+        home: std::path::PathBuf,
+        tun: Option<(OwnedFd, UnixDatagram)>,
+    }
+
+    impl UdpTun {
+        fn start() -> Self {
+            let home = std::env::temp_dir().join(format!("meow-udp-{}", std::process::id()));
+            let meow = home.join("meow");
+            std::fs::create_dir_all(&meow).unwrap();
+            std::fs::write(
+                meow.join("config.yaml"),
+                "mode: rule\nrules: ['MATCH,DIRECT']\ndns:\n  nameserver: ['udp://127.0.0.1:9']\n",
+            )
+            .unwrap();
+            *crate::HOME_DIR.lock() = Some(meow.to_str().unwrap().to_string());
+            let mut running = Self { home, tun: None };
+            assert_eq!(
+                crate::start_engine(None, None, None, engine::DnsUpstreams::Profile),
+                0,
+                "{}",
+                crate::get_error()
+            );
+            let (tun, peer) = start_on_fake_tun();
+            running.tun =
+                Some(unsafe { (OwnedFd::from_raw_fd(tun), UnixDatagram::from_raw_fd(peer)) });
+            running
+                .peer()
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            running
+        }
+
+        fn peer(&self) -> &UnixDatagram {
+            &self.tun.as_ref().unwrap().1
+        }
+
+        fn send(&self, remote: &UdpSocket, seq: u32) {
+            let SocketAddr::V4(dst) = remote.local_addr().unwrap() else {
+                unreachable!();
+            };
+            let packet = udp_packet(dst, seq);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match self.peer().send(&packet) {
+                    Ok(n) => {
+                        assert_eq!(n, packet.len());
+                        break;
+                    }
+                    // macOS can report ENOBUFS while the socketpair's peer
+                    // queue fills, even though this socket is blocking.
+                    Err(e)
+                        if e.raw_os_error() == Some(libc::ENOBUFS) && Instant::now() < deadline =>
+                    {
+                        std::thread::yield_now();
+                    }
+                    Err(e) => panic!("TUN send failed: {e}"),
+                }
+            }
+        }
+    }
+
+    impl Drop for UdpTun {
+        fn drop(&mut self) {
+            crate::stop_engine();
+            *crate::HOME_DIR.lock() = None;
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    /// An IPv4 UDP datagram from 172.19.0.2:40000, with a sequence number.
+    fn udp_packet(dst: SocketAddrV4, seq: u32) -> [u8; 32] {
+        let mut pkt = [0; 32];
+        pkt[0] = 0x45;
+        pkt[2..4].copy_from_slice(&32u16.to_be_bytes());
+        pkt[8] = 64;
+        pkt[9] = 17;
+        pkt[12..16].copy_from_slice(&[172, 19, 0, 2]);
+        pkt[16..20].copy_from_slice(&dst.ip().octets());
+        let sum = ipv4_header_checksum(&pkt[..20]);
+        pkt[10..12].copy_from_slice(&sum.to_be_bytes());
+        pkt[20..22].copy_from_slice(&40000u16.to_be_bytes());
+        pkt[22..24].copy_from_slice(&dst.port().to_be_bytes());
+        pkt[24..26].copy_from_slice(&12u16.to_be_bytes());
+        pkt[28..32].copy_from_slice(&seq.to_be_bytes());
+        pkt
+    }
+
+    fn udp_remote() -> UdpSocket {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+    }
+
+    fn recv_sequence(remote: &UdpSocket) -> io::Result<(u32, SocketAddr)> {
+        let mut buf = [0; 4];
+        let (len, from) = remote.recv_from(&mut buf)?;
+        assert_eq!(len, buf.len());
+        Ok((u32::from_be_bytes(buf), from))
+    }
+
+    fn recv_tun_sequence(peer: &UnixDatagram, remote_port: u16) -> io::Result<u32> {
+        let mut pkt = [0; 1500];
+        loop {
+            let n = peer.recv(&mut pkt)?;
+            let Some(reply) = parse_udp_packet(&pkt[..n]) else {
+                continue;
+            };
+            let ihl = usize::from(pkt[0] & 0x0f) * 4;
+            if reply.dst_port == 40000 && pkt[ihl..ihl + 2] == remote_port.to_be_bytes() {
+                return Ok(u32::from_be_bytes(reply.payload.try_into().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn udp_dispatch_preserves_order_on_an_established_flow() {
+        let _serial = SERIAL.lock();
+        let remote = udp_remote();
+        let tun = UdpTun::start();
+        tun.send(&remote, 0);
+        let (first, association) = recv_sequence(&remote).unwrap();
+        assert_eq!(first, 0);
+
+        // Each burst fits in the per-flow queue. Read it before the next burst
+        // so socket buffering and queue overflow don't dominate the result.
+        const BATCH: u32 = 48;
+        const SENT: u32 = 24 * BATCH;
+        let mut received = Vec::new();
+        remote
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        for first in (1..=SENT).step_by(BATCH as usize) {
+            for seq in first..first + BATCH {
+                tun.send(&remote, seq);
+            }
+            for _ in 0..BATCH {
+                match recv_sequence(&remote) {
+                    Ok((seq, from)) => {
+                        assert_eq!(from, association);
+                        received.push(seq);
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        break
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+        let inversions = received.windows(2).filter(|pair| pair[0] > pair[1]).count();
+        let lost = SENT as usize - received.iter().copied().collect::<HashSet<_>>().len();
+        println!(
+            "order: sent={SENT} received={} adjacent_inversions={inversions} lost={lost}",
+            received.len()
+        );
+        assert_eq!(lost, 0, "dispatch lost requests");
+        assert_eq!(inversions, 0, "dispatch reordered requests");
+        assert_eq!(
+            received.len(),
+            SENT as usize,
+            "dispatch duplicated requests"
+        );
+    }
+
+    struct HeldDirectDial {
+        direct: Arc<dyn meow_common::Proxy>,
+        bound: std::sync::mpsc::Sender<SocketAddr>,
+        release: Arc<Semaphore>,
+        reply_progress: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    #[async_trait::async_trait]
+    impl meow_common::adapter::ProxyAdapter for HeldDirectDial {
+        fn name(&self) -> &str {
+            self.direct.name()
+        }
+
+        fn adapter_type(&self) -> meow_common::AdapterType {
+            self.direct.adapter_type()
+        }
+
+        fn addr(&self) -> &str {
+            self.direct.addr()
+        }
+
+        fn support_udp(&self) -> bool {
+            true
+        }
+
+        fn health(&self) -> &meow_common::adapter::ProxyHealth {
+            self.direct.health()
+        }
+
+        async fn dial_tcp(&self, metadata: &Metadata) -> meow_common::Result<Box<dyn ProxyConn>> {
+            self.direct.dial_tcp(metadata).await
+        }
+
+        async fn dial_udp(
+            &self,
+            metadata: &Metadata,
+        ) -> meow_common::Result<Box<dyn meow_common::ProxyPacketConn>> {
+            let conn = self.direct.dial_udp(metadata).await?;
+            self.bound.send(conn.local_addr()?).unwrap();
+            // Hold the real DIRECT socket open before handle_udp can publish
+            // it in the NAT table. The test releases all dials together.
+            let _ = self.release.acquire().await;
+            if let Some(progress) = &self.reply_progress {
+                Ok(Box::new(BatchedReplies {
+                    conn,
+                    progress: progress.clone(),
+                    batch_pending: AtomicBool::new(true),
+                    batch: Mutex::new(std::collections::VecDeque::new()),
+                }))
+            } else {
+                Ok(conn)
+            }
+        }
+    }
+
+    fn gate_direct(
+        reply_progress: Option<std::sync::mpsc::Sender<()>>,
+    ) -> (std::sync::mpsc::Receiver<SocketAddr>, Arc<Semaphore>) {
+        let tunnel = engine::tunnel().unwrap();
+        let route = tunnel.route_snapshot();
+        let mut proxies = (*route.proxies).clone();
+        let (bound, dials) = std::sync::mpsc::channel();
+        let release = Arc::new(Semaphore::new(0));
+        let direct = Arc::new(meow_config::proxy_parser::WrappedProxy::new(Box::new(
+            HeldDirectDial {
+                direct: Arc::clone(&proxies["DIRECT"]),
+                bound,
+                release: Arc::clone(&release),
+                reply_progress,
+            },
+        )));
+        proxies.insert("DIRECT".into(), direct);
+        tunnel.update_proxies(proxies, route.dialer_registry.clone());
+        (dials, release)
+    }
+
+    #[test]
+    fn udp_dispatch_dials_once_for_a_burst_on_a_new_flow() {
+        let _serial = SERIAL.lock();
+        let remote = udp_remote();
+        let tun = UdpTun::start();
+        let (dials, release) = gate_direct(None);
+
+        const SENT: u32 = 32;
+        tun.send(&remote, 0);
+        let first = dials.recv_timeout(Duration::from_secs(2)).unwrap();
+        for seq in 1..SENT {
+            tun.send(&remote, seq);
+        }
+        // The peer can see only the winning association. Observe the sockets
+        // bound while the first one is still held out of the NAT table.
+        let mut bound_ports = HashSet::from([first.port()]);
+        let limit = Instant::now() + Duration::from_millis(150);
+        while bound_ports.len() < SENT as usize {
+            match dials.recv_timeout(limit.saturating_duration_since(Instant::now())) {
+                Ok(addr) => {
+                    bound_ports.insert(addr.port());
+                }
+                Err(_) => break,
+            }
+        }
+        release.close();
+
+        let mut remote_ports = HashSet::new();
+        let mut received = HashSet::new();
+        for _ in 0..SENT {
+            let (seq, from) = recv_sequence(&remote).unwrap();
+            remote_ports.insert(from.port());
+            received.insert(seq);
+        }
+        bound_ports.extend(dials.try_iter().map(|addr| addr.port()));
+        println!(
+            "setup: sent={SENT} received={} bound_ports={} remote_ports={}",
+            received.len(),
+            bound_ports.len(),
+            remote_ports.len()
+        );
+        assert_eq!(received, (0..SENT).collect());
+        assert_eq!(remote_ports.len(), 1);
+        assert_eq!(bound_ports.len(), 1, "redundant DIRECT UDP dials");
+    }
+
+    const REPLY_BURST: u32 = 3072;
+    const REPLY_GROUP: u32 = 32;
+
+    // Buffer real DIRECT replies, then make them ready in one read poll even
+    // if the kernel spreads their delivery across many wakeups.
+    struct BatchedReplies {
+        conn: Box<dyn meow_common::ProxyPacketConn>,
+        progress: std::sync::mpsc::Sender<()>,
+        batch_pending: AtomicBool,
+        batch: Mutex<std::collections::VecDeque<([u8; 4], SocketAddr)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl meow_common::ProxyPacketConn for BatchedReplies {
+        async fn read_packet(&self, buf: &mut [u8]) -> meow_common::Result<(usize, SocketAddr)> {
+            if self.batch_pending.swap(false, Ordering::Relaxed) {
+                let mut batch = std::collections::VecDeque::new();
+                for received in 1..=REPLY_BURST {
+                    let mut seq = [0; 4];
+                    let (n, from) = self.conn.read_packet(&mut seq).await?;
+                    assert_eq!(n, seq.len());
+                    batch.push_back((seq, from));
+                    if received % REPLY_GROUP == 0 {
+                        let _ = self.progress.send(());
+                    }
+                }
+                *self.batch.lock() = batch;
+            }
+            let packet = self.batch.lock().pop_front();
+            if let Some((seq, from)) = packet {
+                buf[..seq.len()].copy_from_slice(&seq);
+                Ok((seq.len(), from))
+            } else {
+                self.conn.read_packet(buf).await
+            }
+        }
+
+        async fn write_packet(&self, buf: &[u8], addr: &SocketAddr) -> meow_common::Result<usize> {
+            self.conn.write_packet(buf, addr).await
+        }
+
+        fn local_addr(&self) -> meow_common::Result<SocketAddr> {
+            self.conn.local_addr()
+        }
+
+        fn close(&self) -> meow_common::Result<()> {
+            self.conn.close()
+        }
+    }
+
+    #[test]
+    fn udp_flow_survives_a_buffered_reply_burst() {
+        let _serial = SERIAL.lock();
+        let remote = udp_remote();
+        let tun = UdpTun::start();
+        let (progress, received) = std::sync::mpsc::channel();
+        let (_dials, release) = gate_direct(Some(progress));
+        release.close();
+        tun.send(&remote, 0);
+        let (_, first) = recv_sequence(&remote).unwrap();
+        let remote_port = remote.local_addr().unwrap().port();
+
+        let peer = tun.peer();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let delivered = std::thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                let mut count = 0;
+                loop {
+                    match recv_tun_sequence(peer, remote_port) {
+                        Ok(_) => {
+                            count += 1;
+                            if count == 1 {
+                                peer.set_read_timeout(Some(Duration::from_millis(150)))
+                                    .unwrap();
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            return count
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            });
+            // Pace the prefetch so the kernel doesn't drop packets before
+            // they reach the code under test. The adapter releases one burst.
+            for seq in 1..=REPLY_BURST {
+                remote.send_to(&seq.to_be_bytes(), first).unwrap();
+                if seq % REPLY_GROUP == 0 {
+                    received.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+            }
+            drain.join().unwrap()
+        });
+
+        tun.send(&remote, REPLY_BURST + 1);
+        let (seq, follow_up) = recv_sequence(&remote).unwrap();
+        assert_eq!(seq, REPLY_BURST + 1);
+        println!(
+            "replies: sent={REPLY_BURST} delivered={delivered} first={first} follow_up={follow_up}"
+        );
+        assert!(delivered > 0);
+        assert_eq!(first, follow_up, "reply burst replaced the UDP association");
+        remote.send_to(&seq.to_be_bytes(), follow_up).unwrap();
+        assert_eq!(
+            recv_tun_sequence(peer, remote_port).expect("no reply after the burst"),
+            seq
+        );
+    }
+
+    #[tokio::test]
+    async fn udp_reply_reader_polls_past_a_full_queue() {
+        let packets = [vec![1], vec![2], vec![3]];
+        let session = UdpSession::new(
+            Box::new(ReplyConn {
+                packets: Mutex::new(packets.into()),
+                reject_small_buffer: false,
+            }),
+            Arc::from("test"),
+        );
+        let src = "172.19.0.2:40000".parse().unwrap();
+        let dst = "127.0.0.1:12345".parse().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        relay_udp_replies(&session, src, dst, &tx).await;
+        assert_eq!(rx.try_recv().unwrap(), (vec![1], dst, src));
+        let mut buf = [0];
+        let unread = session.conn.read_packet(&mut buf).await.is_ok();
+        println!("forced full reply queue: unread_reply_after_relay={unread}");
+        assert!(!unread, "a full reply queue stopped the reader");
     }
 
     /// Voluntary context switches of the runtime's threads so far.
@@ -963,6 +1462,8 @@ mod tests {
         let _serial = SERIAL.lock();
         let fds = start_on_fake_tun();
 
+        // Exclude startup from the idle measurement.
+        std::thread::sleep(Duration::from_millis(200));
         let before = worker_wakeups();
         std::thread::sleep(Duration::from_secs(1));
         let wakeups = worker_wakeups() - before;
@@ -1108,6 +1609,8 @@ mod tests {
         let _serial = SERIAL.lock();
         let fds = start_on_fake_tun();
 
+        // Exercise a reader already waiting for the fd.
+        std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
         stop_and_close(fds);
 
