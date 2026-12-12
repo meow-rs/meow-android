@@ -371,7 +371,12 @@ async fn start_engine_async(
     // in both directions, which TUN netstack flows need since keepalive
     // never reaches them.
     tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
-    tunnel.update_routing(config.proxies, config.rules, config.dialer_registry);
+    tunnel.update_routing(
+        config.proxies,
+        config.rules,
+        config.sub_rules,
+        config.dialer_registry,
+    );
     // The UDP NAT sweeper: evicts sessions idle in both directions (the
     // tun2socks reply readers touch the same clock on every reply).
     tunnel.spawn_background_tasks();
@@ -419,8 +424,9 @@ async fn start_engine_async(
     if let Some(api_addr) = config.api.external_controller {
         let api_server = ApiServer::new(
             tunnel.clone(),
-            api_addr,
+            Some(api_addr),
             config.api.secret.clone(),
+            config.api.cors.clone(),
             // No config path: the app restarts the engine to apply a config,
             // and `PUT /configs` must not persist into the stripped copy.
             None,
@@ -436,6 +442,8 @@ async fn start_engine_async(
             None,
             dns_server,
             config.provider_dialer_registry.clone(),
+            // Android has no NTP supervisor to reconcile on API commits.
+            None,
         );
         handles.push(tokio::spawn(async move {
             if let Err(e) = api_server.run().await {
