@@ -15,20 +15,46 @@ import io.github.madeye.meow.net.PhysicalNetworkSelection
 import io.github.madeye.meow.traffic.TrafficNetwork
 import timber.log.Timber
 
+/** A single delivery always describes one physical network. Consumers that only
+ * count handovers can ignore identity and link updates within the same generation. */
+internal class PhysicalNetworkSnapshot(
+    val network: Network?,
+    val generation: Long,
+    val capabilities: NetworkCapabilities?,
+    val links: LinkProperties?,
+    val identity: WifiIdentity,
+)
+
+internal class PhysicalGeneration<T> {
+    var current: T? = null
+        private set
+    var value = 0L
+        private set
+
+    fun moveTo(network: T?): Boolean {
+        if (network == current) return false
+        current = network
+        value++
+        return true
+    }
+}
+
 /**
  * Tracks the best physical Internet network even while this app's VPN is the default.
  * Transport/SSID updates are separate from handovers so they do not reset traffic.
  */
 internal class DefaultNetwork(
     private val context: Context,
-    private val onIdentity: (WifiIdentity) -> Unit = {},
-    private val onNetwork: (Network?, NetworkCapabilities?) -> Unit,
+    private val onSnapshot: (PhysicalNetworkSnapshot) -> Unit = {},
+    private val onNetwork: (Network?, NetworkCapabilities?) -> Unit = { _, _ -> },
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val bestMatching = Build.VERSION.SDK_INT >= 28
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var selected: Network? = null
-    private var current: Network? = null
+    private val physical = PhysicalGeneration<Network>()
+    private val current get() = physical.current
+    private val links = mutableMapOf<Network, LinkProperties>()
     private var includeLocation = false
     private var selection = PhysicalNetworkSelection(::legacyPriority)
     private val capabilities = mutableMapOf<Network, NetworkCapabilities>()
@@ -57,11 +83,14 @@ internal class DefaultNetwork(
         }
         val change = if (bestMatching) selection.bestAvailable(network)
             else selection.available(network, physicalDefault())
-        if (change != null && bestMatching) capabilities.clear()
+        if (change != null && bestMatching) {
+            capabilities.clear()
+            links.clear()
+        }
         if (change == null) return
         selected = change.network
         if (selected in capabilities || Build.VERSION.SDK_INT < 26) publish()
-        else if (selected != current) onIdentity(WifiIdentity())
+        else if (selected != current) onSnapshot(PhysicalNetworkSnapshot(null, physical.value, null, null, WifiIdentity()))
     }
 
     @Synchronized private fun changed(epoch: Long, network: Network, caps: NetworkCapabilities) {
@@ -73,13 +102,16 @@ internal class DefaultNetwork(
         if (selected == network || (selected != current && selected in capabilities)) publish()
     }
 
-    @Synchronized private fun legacyLinkChanged(epoch: Long, network: Network) {
-        if (generations.accepts(epoch) && network == selected && includeLocation) publish()
+    @Synchronized private fun linkChanged(epoch: Long, network: Network, properties: LinkProperties) {
+        if (!generations.accepts(epoch) || !selection.contains(network)) return
+        links[network] = properties
+        if (network == selected && network in capabilities && includeLocation) publish()
     }
 
     @Synchronized private fun lost(epoch: Long, network: Network) {
         if (!generations.accepts(epoch)) return
         capabilities.remove(network)
+        links.remove(network)
         val change = selection.lost(network, if (bestMatching) null else physicalDefault()) ?: return
         selected = change.network
         publish()
@@ -88,11 +120,13 @@ internal class DefaultNetwork(
     private fun publish() {
         val network = selected
         val caps = capabilities[network]
-        if (current != network) {
-            current = network
-            onNetwork(network, caps)
-        }
-        onIdentity(WifiIdentity.read(context, network, caps, includeLocation))
+        if (physical.moveTo(network)) onNetwork(network, caps)
+        emitSnapshot(WifiIdentity.read(context, network, caps, includeLocation))
+    }
+
+    private fun emitSnapshot(identity: WifiIdentity) {
+        val network = selected
+        onSnapshot(PhysicalNetworkSnapshot(network, physical.value, capabilities[network], links[network], identity))
     }
 
     // The flags constructor is API 31. Keep the legacy constructor in its own class.
@@ -100,7 +134,7 @@ internal class DefaultNetwork(
         override fun onAvailable(network: Network) = available(epoch, network)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed(epoch, network, caps)
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
-            legacyLinkChanged(epoch, network)
+            linkChanged(epoch, network, linkProperties)
         override fun onLost(network: Network) = lost(epoch, network)
     }
 
@@ -110,6 +144,8 @@ internal class DefaultNetwork(
     ) {
         override fun onAvailable(network: Network) = available(epoch, network)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed(epoch, network, caps)
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+            linkChanged(epoch, network, linkProperties)
         override fun onLost(network: Network) = lost(epoch, network)
     }
 
@@ -147,7 +183,7 @@ internal class DefaultNetwork(
     /** Reregister after access changes while keeping the traffic network stable. */
     @Synchronized fun refreshIdentity(readWifiName: Boolean) {
         val caps = capabilities[selected]
-        onIdentity(WifiIdentity(isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true))
+        emitSnapshot(WifiIdentity(isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true))
         if (Build.VERSION.SDK_INT < 31 && callback != null) {
             includeLocation = readWifiName
             publish()
@@ -159,7 +195,7 @@ internal class DefaultNetwork(
 
     @Synchronized fun stop() {
         unregister()
-        current = null
+        physical.moveTo(null)
     }
 
     private fun unregister() {
@@ -169,6 +205,7 @@ internal class DefaultNetwork(
         selection = PhysicalNetworkSelection(::legacyPriority)
         selected = null
         capabilities.clear()
+        links.clear()
         if (old != null) {
             try {
                 connectivity.unregisterNetworkCallback(old)
