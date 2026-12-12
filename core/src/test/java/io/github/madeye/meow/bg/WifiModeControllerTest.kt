@@ -10,7 +10,6 @@ import io.github.madeye.meow.preference.WifiModeCommand.Action
 import io.github.madeye.meow.preference.WifiModeCommand.Result
 import io.github.madeye.meow.preference.WifiModeConfig
 import io.github.madeye.meow.preference.WifiModeRule
-import io.github.madeye.meow.preference.WifiModeState.Suggestion
 import java.io.File
 import java.io.IOException
 import org.junit.Assert.*
@@ -30,7 +29,7 @@ class WifiModeControllerTest {
         defaultWrites++
     }
     private val state get() = controller.state(default ?: Rule)
-    private fun execute(command: WifiModeCommand) = controller.execute(command, default, default ?: Rule)
+    private fun execute(command: WifiModeCommand) = controller.execute(command, default ?: Rule)
     private fun send(action: Action) = execute(WifiModeCommand(action, visit = state.visit))
     private fun select(mode: RouteMode) =
         execute(WifiModeCommand(Action.Select, mode, visit = state.visit))
@@ -74,82 +73,53 @@ class WifiModeControllerTest {
         assertEquals(Direct, state.mode)
     }
 
-    @Test fun rememberingSuggestionRestoresPriorDefaultAndKeepsEffectiveMode() {
-        join("Café")
-        assertEquals(Result.Applied, select(Global))
-        assertEquals(Global, default)
-        assertEquals(Global, state.mode)
-        assertEquals(Suggestion(Global, Rule), state.suggestion)
-
-        assertEquals(Result.Applied, send(Action.RememberSuggestion))
-        assertEquals(Rule, default)
-        assertEquals(Global, saved.find("Café")?.routeMode)
-        assertEquals(Global, state.mode)
-        assertNull(state.suggestion)
-
-        join("Office")
-        assertEquals(Rule, state.mode)
-    }
-
-    @Test fun rememberingSuggestionLeavesAnUnsetDefaultFollowingTheProfile() {
+    @Test fun rememberOnlyWritesTheNetworkAndAnUnsetDefaultStillFollowsTheProfile() {
         val file = File(folder.root, "route_mode")
         val store = RouteModeStore(file)
         val controller = WifiModeController(saved, { saved = it }, store::save)
         controller.network(WifiIdentity(true, "Office"))
         val visit = controller.state(Rule).visit
-        fun send(command: WifiModeCommand): Result {
-            val savedDefault = store.load()
-            return controller.execute(command, savedDefault, savedDefault ?: Rule)
-        }
-
-        assertNull(store.load())
-        assertEquals(Result.Applied, send(WifiModeCommand(Action.Select, Direct, visit = visit)))
-        assertEquals(Direct, store.load())
-        assertEquals(Result.Applied, send(WifiModeCommand(Action.RememberSuggestion, visit = visit)))
-        assertEquals(Direct, saved.find("Office")?.routeMode)
-        val savedOnRestart = RouteModeStore(file).load()
-        assertNull(savedOnRestart)
+        assertEquals(Result.Applied, controller.execute(WifiModeCommand(Action.Remember, visit = visit), Rule))
         assertFalse(file.exists())
+        assertEquals(Rule, saved.find("Office")?.routeMode)
         controller.network(WifiIdentity())
-        assertEquals(Global, controller.state(savedOnRestart ?: Global).mode)
+        assertEquals(Global, controller.state(store.load() ?: Global).mode)
     }
 
-    @Test fun secondPickKeepsTheFirstPreviousDefault() {
-        join("Café")
-        select(Global)
-        select(Direct)
-        assertEquals(Direct, default)
-        assertEquals(Suggestion(Direct, Rule), state.suggestion)
-        assertEquals(Result.Applied, send(Action.RememberSuggestion))
-        assertEquals(Rule, default)
-        assertEquals(Direct, saved.find("Café")?.routeMode)
-        assertEquals(Direct, state.mode)
-    }
-
-    @Test fun notNowKeepsThePickAsDefaultAndHidesSuggestionForTheVisit() {
-        default = null
-        join("Café")
-        select(Global)
-        assertEquals(Result.Applied, send(Action.Dismiss))
+    @Test fun defaultCanFollowProfileWithoutChangingTheCurrentRule() {
+        join("Home")
+        execute(WifiModeCommand(Action.SetDefault, Global))
         assertEquals(Global, default)
-        assertEquals(Global, state.mode)
-        assertNull(state.suggestion)
-        assertEquals(Result.Stale, send(Action.RememberSuggestion))
-
-        select(Direct)
-        assertEquals(Direct, default)
-        assertNull(state.suggestion)
-        assertNull(saved.find("Café"))
+        assertEquals(Direct, state.mode)
+        execute(WifiModeCommand(Action.SetDefault))
+        assertNull(default)
+        assertEquals(Direct, state.mode)
         join(null)
-        join("Café")
-        select(Global)
-        assertEquals(Suggestion(Global, Direct), state.suggestion)
+        assertEquals(Rule, state.mode)
     }
 
-    @Test fun staleSuggestionCommandAfterHandoverChangesNothing() {
+    @Test fun sameNameOnANewPhysicalNetworkExpiresOverridesAndOldCommands() {
+        controller.network(WifiIdentity(true, "Home"), 1)
+        select(Global)
+        val old = state.visit
+        controller.network(WifiIdentity(true, "Home"), 2)
+        assertEquals(Direct, state.mode)
+        assertEquals(Result.Stale, execute(WifiModeCommand(Action.Remember, visit = old)))
+        assertEquals(Result.Stale, execute(WifiModeCommand(Action.Remember)))
+    }
+
+    @Test fun failedDefaultWriteDoesNotPersistANetworkRule() {
+        join("Office")
+        failDefaultWrite = true
+        assertThrows(IOException::class.java) { select(Global) }
+        assertEquals(Rule, state.mode)
+        assertNull(saved.find("Office"))
+    }
+
+    @Test fun staleRememberCommandAfterHandoverChangesNothing() {
         join("Café")
         select(Global)
-        val remember = WifiModeCommand(Action.RememberSuggestion, visit = state.visit)
+        val remember = WifiModeCommand(Action.Remember, visit = state.visit)
         join("Office")
         select(Direct)
         val before = state
@@ -170,24 +140,6 @@ class WifiModeControllerTest {
         assertEquals(Global, saved.find("Café")?.routeMode)
         assertEquals(Global, default)
         assertEquals(1, defaultWrites)
-        assertNull(state.suggestion)
-    }
-
-    @Test fun failedDefaultRestoreLeavesSuggestionRetryable() {
-        default = null
-        join("Café")
-        select(Global)
-        select(Rule)
-        failDefaultWrite = true
-        assertThrows(IOException::class.java) { send(Action.RememberSuggestion) }
-        assertNull(saved.find("Café"))
-        assertEquals(Rule, default)
-        assertEquals(Suggestion(Rule, Rule, null), state.suggestion)
-
-        failDefaultWrite = false
-        assertEquals(Result.Applied, send(Action.RememberSuggestion))
-        assertNull(default)
-        assertEquals(Rule, state.mode)
     }
 
     @Test fun undoRestoresPriorOverrideAndRememberPreservesDnsAndDefault() {

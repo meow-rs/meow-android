@@ -18,14 +18,11 @@
     <string name="wifi_forget">忘记此网络</string>
     <string name="wifi_done">完成</string>
     <string name="wifi_remember">记住</string>
-    <string name="wifi_not_now">暂不</string>
     <string name="wifi_remembered_here">%1$s · 已记住%2$s模式</string>
     <string name="wifi_for_now">在 %2$s 上暂用%1$s模式</string>
     <string name="wifi_when_rejoin">重新加入时恢复%1$s模式</string>
     <string name="wifi_until_leave">离开 %2$s 前使用%1$s模式</string>
     <string name="wifi_undo">撤销</string>
-    <string name="wifi_suggestion">每次加入 %2$s 时都用%1$s模式吗？</string>
-    <string name="wifi_suggestion_elsewhere">其他网络仍使用%1$s模式。你可以稍后在「网络」中修改。</string>
     <string name="wifi_fix">修复</string>
     <string name="wifi_location_off">无法读取 Wi-Fi 名称：定位服务已关闭</string>
     <string name="wifi_location_denied">无法读取 Wi-Fi 名称：定位权限未授予</string>
@@ -40,4 +37,6 @@
     <string name="wifi_permission_step_one">选择「仅在使用 Meow 时允许」</string>
     <string name="wifi_permission_step_two">选择「始终允许」，Meow 在后台运行时也能切换模式</string>
     <string name="wifi_continue">继续</string>
+    <string name="wifi_using_default">%1$s · 使用默认模式（%2$s）</string>
+    <string name="wifi_follow_profile">跟随配置文件</string>
 </resources>

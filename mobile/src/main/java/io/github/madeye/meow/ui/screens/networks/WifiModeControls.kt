@@ -17,7 +17,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -25,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -90,7 +88,6 @@ internal fun WifiHomeContext(
     state: WifiModeState,
     onNetworks: () -> Unit,
     onRemember: () -> Unit,
-    onDismiss: () -> Unit,
     onFix: () -> Unit,
 ) {
     if (!state.config.enabled || !state.wifi) return
@@ -98,27 +95,6 @@ internal fun WifiHomeContext(
     val ssid = state.ssid
     val rule = state.remembered
     val override = state.overrideMode
-    val suggestion = state.suggestion
-    if (ssid != null && suggestion != null && rule == null) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("wifi_suggestion"),
-            color = colors.panelRaised,
-            shape = MaterialTheme.shapes.medium,
-            onClick = onNetworks,
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.wifi_suggestion, modeName(suggestion.mode), ssid),
-                    style = MaterialTheme.typography.titleSmall)
-                Text(stringResource(R.string.wifi_suggestion_elsewhere, modeName(suggestion.previousDefault)),
-                    style = MaterialTheme.typography.bodySmall, color = colors.mutedText)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.wifi_not_now)) }
-                    Button(onClick = onRemember) { Text(stringResource(R.string.wifi_remember)) }
-                }
-            }
-        }
-        return
-    }
     val title: String
     val emphasized: String?
     val subtitle: String?
@@ -128,7 +104,11 @@ internal fun WifiHomeContext(
             emphasized = null
             subtitle = null
         }
-        rule == null -> return
+        rule == null -> {
+            title = stringResource(R.string.wifi_using_default, ssid, modeName(state.defaultMode))
+            emphasized = ssid
+            subtitle = null
+        }
         override != null -> {
             emphasized = modeName(override)
             title = stringResource(R.string.wifi_for_now, emphasized, ssid)
@@ -169,7 +149,7 @@ internal fun WifiHomeContext(
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.mutedText) }
         }
         when {
-            override != null -> FilledTonalButton(onClick = onRemember) { Text(stringResource(R.string.wifi_remember)) }
+            ssid != null && (rule == null || override != null) -> FilledTonalButton(onClick = onRemember) { Text(stringResource(R.string.wifi_remember)) }
             ssid == null && state.access != WifiIdentity.Access.Ready ->
                 TextButton(onClick = onFix) { Text(stringResource(R.string.wifi_fix)) }
             else -> Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.mutedText)

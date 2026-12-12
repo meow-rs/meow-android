@@ -18,14 +18,11 @@
     <string name="wifi_forget">Forget this network</string>
     <string name="wifi_done">Done</string>
     <string name="wifi_remember">Remember</string>
-    <string name="wifi_not_now">Not now</string>
     <string name="wifi_remembered_here">%1$s · %2$s is remembered here</string>
     <string name="wifi_for_now">%1$s for now on %2$s</string>
     <string name="wifi_when_rejoin">%1$s again when you rejoin</string>
     <string name="wifi_until_leave">%1$s until you leave %2$s</string>
     <string name="wifi_undo">Undo</string>
-    <string name="wifi_suggestion">Use %1$s every time you join %2$s?</string>
-    <string name="wifi_suggestion_elsewhere">Everywhere else keeps %1$s. You can change this later in Networks.</string>
     <string name="wifi_fix">Fix</string>
     <string name="wifi_location_off">Can\'t see the Wi-Fi name: Location is off</string>
     <string name="wifi_location_denied">Can\'t see the Wi-Fi name: Access denied</string>
@@ -40,4 +37,6 @@
     <string name="wifi_permission_step_one">Allow location while using Meow</string>
     <string name="wifi_permission_step_two">Pick \"Allow all the time\", so modes switch while Meow runs in the background</string>
     <string name="wifi_continue">Continue</string>
+    <string name="wifi_using_default">%1$s · Using default (%2$s)</string>
+    <string name="wifi_follow_profile">Follow profile</string>
 </resources>

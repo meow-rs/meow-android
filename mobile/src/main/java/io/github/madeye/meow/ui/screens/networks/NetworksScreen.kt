@@ -170,7 +170,23 @@ internal fun NetworksScreen(
         item { SectionHeader(stringResource(R.string.wifi_everywhere_else)) }
         item {
             GlassCard {
-                NetworkLine(stringResource(R.string.wifi_everywhere_detail)) { ModePill(state.defaultMode) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NetworkLine(stringResource(R.string.wifi_everywhere_detail)) { ModePill(state.defaultMode) }
+                    val follow = stringResource(R.string.wifi_follow_profile)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(follow, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = state.followsProfile,
+                            onCheckedChange = { followProfile ->
+                                send(WifiModeCommand(Action.SetDefault, if (followProfile) null else state.defaultMode))
+                            },
+                            modifier = Modifier.testTag("wifi_follow_profile").semantics { contentDescription = follow },
+                        )
+                    }
+                    if (!state.followsProfile) {
+                        ModeSegments(state.defaultMode) { send(WifiModeCommand(Action.SetDefault, it)) }
+                    }
+                }
             }
         }
         item {

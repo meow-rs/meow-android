@@ -536,13 +536,9 @@ private fun HomeRoute(
             onNetworks = onNetworks,
             onRememberWifi = {
                 permission.remember {
-                    wifiAction(
-                        if (wifi?.suggestion != null) WifiModeCommand.Action.RememberSuggestion
-                        else WifiModeCommand.Action.Remember,
-                    )
+                    wifiAction(WifiModeCommand.Action.Remember)
                 }
             },
-            onDismissWifi = { wifiAction(WifiModeCommand.Action.Dismiss) },
             onFixWifi = permission.fix,
             exitIp = exitIpState,
             exitNat = exitNatState,

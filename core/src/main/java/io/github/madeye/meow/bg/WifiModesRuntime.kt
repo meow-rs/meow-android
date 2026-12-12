@@ -17,6 +17,7 @@ import io.github.madeye.meow.preference.WifiModeCommand
 import io.github.madeye.meow.preference.WifiModeState
 import io.github.madeye.meow.preference.WifiModeStore
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,29 +33,29 @@ internal class WifiModesRuntime(
     private val publish: (WifiModeState) -> Unit,
 ) {
     private val queue = Channel<() -> Unit>(Channel.UNLIMITED)
-    private val controller = WifiModeController(
-        WifiModeStore.default.load(), WifiModeStore.default::save, RouteModeStore.default::save,
-    )
+    private val refreshPending = AtomicBoolean()
+    // The service is the sole writer. Only advance cached state after a successful write.
+    private var savedDefault = RouteModeStore.default.load()
+    private val controller = WifiModeController(WifiModeStore.default.load(), WifiModeStore.default::save) {
+        RouteModeStore.default.save(it)
+        savedDefault = it
+    }
     private var access = WifiIdentity.access(context)
     private var readingName = controller.config.enabled && access == WifiIdentity.Access.Ready
     private var session: Session? = null
     private var applied: RouteMode? = null
-    private var physical: Network? = null
-    private var caps: NetworkCapabilities? = null
+    private var physical: PhysicalNetworkSnapshot? = null
     private var latestIdentity = WifiIdentity()
     private var lastState: WifiModeState? = null
-    private val monitor = DefaultNetwork(context, onIdentity = { next ->
+    private val monitor = DefaultNetwork(context, onSnapshot = { next ->
         queue.trySend {
-            latestIdentity = next
+            val changed = next.generation != (physical?.generation ?: 0L)
+            physical = next
+            latestIdentity = next.identity
+            if (changed) session?.onNetwork?.invoke(next.network, next.capabilities)
             reconcile()
         }
-    }) { network, capabilities ->
-        queue.trySend {
-            physical = network
-            caps = capabilities
-            session?.onNetwork?.invoke(network, capabilities)
-        }
-    }
+    })
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = refresh()
     }
@@ -100,7 +101,7 @@ internal class WifiModesRuntime(
         submit(Unit) {
             session = Session(id, profileMode, networkChanged)
             applied = bootMode
-            networkChanged(physical, caps)
+            networkChanged(physical?.network, physical?.capabilities)
             reconcile()
         }
     }
@@ -117,7 +118,10 @@ internal class WifiModesRuntime(
     }
 
     fun refresh() {
-        queue.trySend { reconcile() }
+        if (refreshPending.compareAndSet(false, true)) queue.trySend {
+            refreshPending.set(false)
+            reconcile()
+        }
     }
 
     fun sendSnapshot() {
@@ -128,8 +132,7 @@ internal class WifiModesRuntime(
         submit(WifiModeCommand.Result.Failed) {
             reconcile()
             val result = try {
-                val saved = RouteModeStore.default.load()
-                controller.execute(command, saved, defaultMode(saved))
+                controller.execute(command, defaultMode())
             } catch (_: IOException) {
                 WifiModeCommand.Result.Failed
             }
@@ -145,12 +148,10 @@ internal class WifiModesRuntime(
         queue.close()
     }
 
-    private fun defaultMode(saved: RouteMode? = RouteModeStore.default.load()): RouteMode =
-        saved ?: session?.profileMode ?: Core.currentProfile?.yamlContent?.let(RouteMode::configured) ?: RouteMode.Rule
+    private fun defaultMode(): RouteMode =
+        savedDefault ?: session?.profileMode ?: Core.currentProfile?.yamlContent?.let(RouteMode::configured) ?: RouteMode.Rule
 
     private fun reconcile(): WifiModeState {
-        // Read atomically published config afresh for startup, callbacks and settings.
-        controller.reload(WifiModeStore.default.load())
         access = WifiIdentity.access(context)
         val allowed = controller.config.enabled && access == WifiIdentity.Access.Ready
         if (allowed != readingName) {
@@ -158,7 +159,7 @@ internal class WifiModesRuntime(
             latestIdentity = latestIdentity.copy(name = null)
             monitor.refreshIdentity(allowed)
         }
-        controller.network(if (allowed) latestIdentity else latestIdentity.copy(name = null))
+        controller.network(if (allowed) latestIdentity else latestIdentity.copy(name = null), physical?.generation ?: 0L)
         val desired = controller.state(defaultMode(), access)
         val running = session
         val success = running == null || desired.mode == applied ||
@@ -166,6 +167,7 @@ internal class WifiModesRuntime(
         if (success && running != null) applied = desired.mode
         val state = desired.copy(
             mode = if (success) desired.mode else applied ?: desired.defaultMode,
+            followsProfile = savedDefault == null,
             engineRunning = running != null,
             modeApplied = success,
         )

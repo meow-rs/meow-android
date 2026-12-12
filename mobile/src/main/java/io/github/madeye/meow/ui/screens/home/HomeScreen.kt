@@ -80,7 +80,6 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     onNetworks: () -> Unit = {},
     onRememberWifi: () -> Unit = {},
-    onDismissWifi: () -> Unit = {},
     onFixWifi: () -> Unit = {},
 ) {
     val offlineHint = stringResource(R.string.settings_engine_offline)
@@ -99,7 +98,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            StatusCard(state, onToggle, onSelectRouteMode, onNetworks, onRememberWifi, onDismissWifi, onFixWifi)
+            StatusCard(state, onToggle, onSelectRouteMode, onNetworks, onRememberWifi, onFixWifi)
         }
 
         // The switch stays disabled until a profile is selected, and the list
@@ -162,7 +161,6 @@ internal fun StatusCard(
     onSelectRouteMode: (RouteMode) -> Unit,
     onNetworks: () -> Unit,
     onRememberWifi: () -> Unit,
-    onDismissWifi: () -> Unit,
     onFixWifi: () -> Unit,
 ) {
     val colors = MaterialTheme.meow
@@ -232,7 +230,7 @@ internal fun StatusCard(
             } == true,
             onSelect = onSelectRouteMode,
         )
-        state.wifiMode?.let { WifiHomeContext(it, onNetworks, onRememberWifi, onDismissWifi, onFixWifi) }
+        state.wifiMode?.let { WifiHomeContext(it, onNetworks, onRememberWifi, onFixWifi) }
     }
 }
 

@@ -43,12 +43,11 @@ class WifiModesUiTest {
         select: (RouteMode) -> Unit = {},
         networks: () -> Unit = {},
         remember: () -> Unit = {},
-        dismiss: () -> Unit = {},
         fix: () -> Unit = {},
     ) {
         compose.setContent {
             MeowTheme {
-                StatusCard(HomeUiState(routeMode = state.mode, wifiMode = state), {}, select, networks, remember, dismiss, fix)
+                StatusCard(HomeUiState(routeMode = state.mode, wifiMode = state), {}, select, networks, remember, fix)
             }
         }
     }
@@ -77,23 +76,12 @@ class WifiModesUiTest {
         compose.runOnIdle { assertTrue(remembered) }
     }
 
-    @Test fun unrememberedSuggestionOffersDismissAndRemember() {
-        var dismissed = false
+    @Test fun newNetworkShowsDefaultAndOffersExplicitRemember() {
         var remembered = false
-        home(
-            connected.copy(ssid = "Café Lumen", mode = RouteMode.Global,
-                defaultMode = RouteMode.Global,
-                suggestion = WifiModeState.Suggestion(RouteMode.Global, previousDefault = RouteMode.Rule)),
-            dismiss = { dismissed = true }, remember = { remembered = true },
-        )
-        compose.onNodeWithTag("wifi_suggestion").assertExists()
-        compose.onNodeWithText(text(R.string.wifi_suggestion, text(R.string.route_mode_global), "Café Lumen")).assertExists()
-        compose.onNodeWithText(
-            text(R.string.wifi_suggestion_elsewhere, text(R.string.route_mode_rule)),
-        ).assertExists()
-        compose.onNodeWithText(text(R.string.wifi_not_now)).performClick()
+        home(connected.copy(ssid = "Café Lumen", mode = RouteMode.Rule), remember = { remembered = true })
+        compose.onNodeWithText(text(R.string.wifi_using_default, "Café Lumen", text(R.string.route_mode_rule))).assertExists()
         compose.onNodeWithText(text(R.string.wifi_remember)).performClick()
-        compose.runOnIdle { assertTrue(dismissed && remembered) }
+        compose.runOnIdle { assertTrue(remembered) }
     }
 
     @Test fun locationUnavailableOffersFixAndLeavesDefaultPickerEnabled() {
