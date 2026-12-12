@@ -625,22 +625,24 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeSetSession
     let Ok(mode) = raw.parse::<TunnelMode>() else {
         return JNI_FALSE;
     };
+    set_session_mode(session as u64, mode) as jboolean
+}
+
+fn set_session_mode(session: u64, mode: TunnelMode) -> bool {
     get_runtime().block_on(async {
         let _lane = meow_api::routes::CONFIG_MUTATION.lock().await;
         let engine = ENGINE.lock();
-        let Some(state) = engine
-            .as_ref()
-            .filter(|state| state.session_id == session as u64)
-        else {
-            return JNI_FALSE;
+        let Some(state) = engine.as_ref().filter(|state| state.session_id == session) else {
+            return false;
         };
         if state.tunnel.mode() != mode {
             state.tunnel.set_mode(mode);
             state.raw_config.write().mode = Some(mode.to_string());
-            // Same policy as the Home picker and DELETE /connections.
+            // The statistics table tracks TCP. UDP keeps its own route until flushed.
             state.tunnel.statistics().close_all_connections();
+            state.tunnel.close_all_udp_sessions();
         }
-        JNI_TRUE
+        true
     })
 }
 
