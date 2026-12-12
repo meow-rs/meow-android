@@ -39,4 +39,5 @@
     <string name="wifi_continue">Continue</string>
     <string name="wifi_using_default">%1$s · Using default (%2$s)</string>
     <string name="wifi_follow_profile">Follow profile</string>
+    <string name="wifi_not_now">Not now</string>
 </resources>

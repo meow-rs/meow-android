@@ -39,4 +39,5 @@
     <string name="wifi_continue">继续</string>
     <string name="wifi_using_default">%1$s · 使用默认模式（%2$s）</string>
     <string name="wifi_follow_profile">跟随配置文件</string>
+    <string name="wifi_not_now">暂不</string>
 </resources>
