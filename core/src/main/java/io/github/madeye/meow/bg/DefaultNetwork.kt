@@ -31,6 +31,10 @@ internal class PhysicalGeneration<T> {
     var value = 0L
         private set
 
+    // A newly selected candidate may still be waiting for its capabilities.
+    // Rechecking permission must not label it with the previous generation.
+    fun confirmed(candidate: T?): T? = current?.takeIf { it == candidate }
+
     fun moveTo(network: T?): Boolean {
         if (network == current) return false
         current = network
@@ -45,7 +49,7 @@ internal class PhysicalGeneration<T> {
  */
 internal class DefaultNetwork(
     private val context: Context,
-    private val onSnapshot: (PhysicalNetworkSnapshot) -> Unit = {},
+    private val onSnapshot: ((PhysicalNetworkSnapshot) -> Unit)? = null,
     private val onNetwork: (Network?, NetworkCapabilities?) -> Unit = { _, _ -> },
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -90,7 +94,7 @@ internal class DefaultNetwork(
         if (change == null) return
         selected = change.network
         if (selected in capabilities || Build.VERSION.SDK_INT < 26) publish()
-        else if (selected != current) onSnapshot(PhysicalNetworkSnapshot(null, physical.value, null, null, WifiIdentity()))
+        else if (selected != current) emitSnapshot(WifiIdentity())
     }
 
     @Synchronized private fun changed(epoch: Long, network: Network, caps: NetworkCapabilities) {
@@ -103,9 +107,10 @@ internal class DefaultNetwork(
     }
 
     @Synchronized private fun linkChanged(epoch: Long, network: Network, properties: LinkProperties) {
-        if (!generations.accepts(epoch) || !selection.contains(network)) return
+        if (onSnapshot == null || !generations.accepts(epoch) || !selection.contains(network)) return
         links[network] = properties
-        if (network == selected && network in capabilities && includeLocation) publish()
+        // Link updates are independent of permission to read the Wi-Fi name.
+        if (network == selected && network in capabilities) publish()
     }
 
     @Synchronized private fun lost(epoch: Long, network: Network) {
@@ -121,12 +126,15 @@ internal class DefaultNetwork(
         val network = selected
         val caps = capabilities[network]
         if (physical.moveTo(network)) onNetwork(network, caps)
-        emitSnapshot(WifiIdentity.read(context, network, caps, includeLocation))
+        if (onSnapshot != null) emitSnapshot(WifiIdentity.read(context, network, caps, includeLocation))
     }
 
     private fun emitSnapshot(identity: WifiIdentity) {
-        val network = selected
-        onSnapshot(PhysicalNetworkSnapshot(network, physical.value, capabilities[network], links[network], identity))
+        val network = physical.confirmed(selected)
+        onSnapshot?.invoke(PhysicalNetworkSnapshot(
+            network, physical.value, capabilities[network], links[network],
+            if (network == null) WifiIdentity() else identity,
+        ))
     }
 
     // The flags constructor is API 31. Keep the legacy constructor in its own class.
@@ -186,7 +194,7 @@ internal class DefaultNetwork(
         emitSnapshot(WifiIdentity(isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true))
         if (Build.VERSION.SDK_INT < 31 && callback != null) {
             includeLocation = readWifiName
-            publish()
+            if (selected == current) publish()
         } else {
             unregister()
             start(readWifiName)

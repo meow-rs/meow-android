@@ -32,6 +32,17 @@ class WifiIdentityTest {
         assertEquals(initial + 3, tracker.value)
     }
 
+    @Test fun permissionRefreshCannotPairAPendingCandidateWithTheOldGeneration() {
+        val tracker = PhysicalGeneration<String>()
+        tracker.moveTo("old")
+        assertEquals("old", tracker.confirmed("old"))
+        assertNull(tracker.confirmed("pending"))
+        assertNull(tracker.confirmed(null))
+        tracker.moveTo("pending")
+        assertEquals("pending", tracker.confirmed("pending"))
+        assertNull(tracker.confirmed("old"))
+    }
+
     @Test fun stoppedCallbacksStayInvalidAfterRestart() {
         val generations = NetworkCallbackGeneration()
         val first = generations.start()
