@@ -14,7 +14,8 @@ use crate::owner;
 use futures::{SinkExt, StreamExt};
 use meow_common::{ConnType, Metadata, Network, ProxyConn};
 use meow_dns::DnsServer;
-use meow_tunnel::udp::UdpSession;
+use meow_tunnel::tunnel::TunnelInner;
+use meow_tunnel::udp::{UdpFlushWatch, UdpSession};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io;
@@ -62,6 +63,27 @@ const DNS_TASK_TIMEOUT: Duration = Duration::from_secs(5);
 static DNS_CAP_LOG_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
 const UDP_FLOW_QUEUE_CAP: usize = 64;
+// Allow 64 full queues of ordinary MTU-sized datagrams across the TUN.
+// Charge the first packet too, including for tiny or empty datagrams.
+const UDP_MIN_CHARGE: usize = 2048;
+const UDP_QUEUE_BYTES: usize = 64 * UDP_FLOW_QUEUE_CAP * UDP_MIN_CHARGE;
+const UDP_SETUP_CAP: usize = 256;
+
+struct PendingDatagram {
+    bytes: Vec<u8>,
+    _charge: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl PendingDatagram {
+    fn admit(bytes: Vec<u8>, budget: &Arc<Semaphore>) -> Option<Self> {
+        let cost = u32::try_from(bytes.capacity().max(UDP_MIN_CHARGE)).ok()?;
+        let charge = Arc::clone(budget).try_acquire_many_owned(cost).ok()?;
+        Some(Self {
+            bytes,
+            _charge: charge,
+        })
+    }
+}
 
 /// How often a UDP reply reader checks whether its session is still live.
 /// A DIRECT session's read never ends on its own, so this bounds how long a
@@ -164,6 +186,8 @@ async fn run_tun2socks(fd: RawFd) -> io::Result<()> {
     let (udp_reply_tx, mut udp_reply_rx) = mpsc::channel::<UdpMsg>(256);
     let udp = Arc::new(UdpDispatch {
         queues: Mutex::new(HashMap::new()),
+        budget: Arc::new(Semaphore::new(UDP_QUEUE_BYTES)),
+        setups: Semaphore::new(UDP_SETUP_CAP),
         reply_tx: udp_reply_tx,
         reply_readers: Arc::new(Mutex::new(HashMap::new())),
         reply_tasks: FlowTasks::default(),
@@ -511,39 +535,81 @@ impl ProxyConn for NetstackConn {}
 
 struct UdpDispatch {
     // Keyed by the addresses from lwIP, before fake-IP rewriting or DNS.
-    queues: Mutex<HashMap<NatKey, mpsc::Sender<Vec<u8>>>>,
+    queues: Mutex<HashMap<NatKey, UdpQueue>>,
+    budget: Arc<Semaphore>,
+    setups: Semaphore,
     reply_tx: mpsc::Sender<UdpMsg>,
     reply_readers: ReplyReaders,
     reply_tasks: FlowTasks,
 }
 
+struct UdpQueue {
+    tx: mpsc::Sender<PendingDatagram>,
+    flush: UdpFlushWatch,
+}
+
 impl UdpDispatch {
     fn enqueue(self: &Arc<Self>, key: NatKey, payload: Vec<u8>, flow_tasks: &FlowTasks) {
-        let mut queues = self.queues.lock();
-        let payload = if let Some(tx) = queues.get(&key) {
-            match tx.try_send(payload) {
-                Err(mpsc::error::TrySendError::Closed(payload)) => payload,
-                // A full queue only loses the new datagram.
-                _ => return,
-            }
-        } else {
-            payload
+        let Some(payload) = PendingDatagram::admit(payload, &self.budget) else {
+            return;
         };
+        let mut queues = self.queues.lock();
+        let payload =
+            if let Some(queue) = queues.get(&key).filter(|queue| !queue.flush.is_flushed()) {
+                match queue.tx.try_send(payload) {
+                    Err(mpsc::error::TrySendError::Closed(payload)) => payload,
+                    // A full queue only loses the new datagram.
+                    _ => return,
+                }
+            } else {
+                payload
+            };
+        let Some(tunnel) = engine::tunnel() else {
+            return;
+        };
+        let inner = tunnel.inner();
+        let flush = inner.udp_flush_watch();
+        let queue_flush = inner.udp_flush_watch();
+        // Both watches belong to the same admission. A concurrent flush
+        // discards this packet before it can enter a replacement flow.
+        if flush.is_flushed() {
+            return;
+        }
         let (tx, rx) = mpsc::channel(UDP_FLOW_QUEUE_CAP);
-        queues.insert(key, tx);
+        queues.insert(
+            key,
+            UdpQueue {
+                tx: tx.clone(),
+                flush: queue_flush,
+            },
+        );
         let udp = Arc::clone(self);
-        track_flow_task(flow_tasks, tokio::spawn(udp.run(key, payload, rx)));
+        let inner = Arc::clone(inner);
+        track_flow_task(
+            flow_tasks,
+            tokio::spawn(udp.run(key, payload, rx, tx, inner, flush)),
+        );
     }
 
     async fn run(
         self: Arc<Self>,
         key: NatKey,
-        mut payload: Vec<u8>,
-        mut rx: mpsc::Receiver<Vec<u8>>,
+        mut payload: PendingDatagram,
+        mut rx: mpsc::Receiver<PendingDatagram>,
+        tx: mpsc::Sender<PendingDatagram>,
+        inner: Arc<TunnelInner>,
+        mut flush: UdpFlushWatch,
     ) {
         loop {
-            if let Some(mut closed) = dispatch_udp(payload, key, &self).await {
+            let closed = tokio::select! {
+                biased;
+                () = flush.flushed() => break,
+                result = dispatch_udp(payload, key, &self, &inner) => result,
+            };
+            if let Some(mut closed) = closed {
                 tokio::select! {
+                    biased;
+                    () = flush.flushed() => break,
                     next = rx.recv() => {
                         let Some(next) = next else { return };
                         payload = next;
@@ -556,6 +622,12 @@ impl UdpDispatch {
             // enqueue, either take the next queued packet (which can redial)
             // or retire the empty queue so the next arrival starts a worker.
             let mut queues = self.queues.lock();
+            if !queues
+                .get(&key)
+                .is_some_and(|queue| tx.same_channel(&queue.tx))
+            {
+                return;
+            }
             match rx.try_recv() {
                 Ok(next) => payload = next,
                 Err(_) => {
@@ -564,16 +636,23 @@ impl UdpDispatch {
                 }
             }
         }
+        let mut queues = self.queues.lock();
+        if queues
+            .get(&key)
+            .is_some_and(|queue| tx.same_channel(&queue.tx))
+        {
+            queues.remove(&key);
+        }
     }
 }
 
 async fn dispatch_udp(
-    payload: Vec<u8>,
+    payload: PendingDatagram,
     (src, dst): NatKey,
     udp: &UdpDispatch,
+    inner: &Arc<TunnelInner>,
 ) -> Option<watch::Receiver<()>> {
-    let tunnel = engine::tunnel()?;
-    let inner = tunnel.inner();
+    let reader_flush = inner.udp_flush_watch();
 
     let mut metadata = Metadata {
         network: Network::Udp,
@@ -604,14 +683,20 @@ async fn dispatch_udp(
 
     // Rules run once per flow, on the packet that opens its session; the
     // packets after it skip the owner lookup's binder round trip.
+    let _setup;
     if !inner.nat_table.contains_key(&key) {
+        // Waiting holds only this flow's charged packet, never the lwIP loop.
+        _setup = udp.setups.acquire().await.ok()?;
         apply_owner(
             &mut metadata,
             owner::lookup(owner::IPPROTO_UDP, src, dst).await,
         );
     }
 
-    meow_tunnel::udp::handle_udp(inner, &payload, src, metadata).await;
+    meow_tunnel::udp::handle_udp(inner, &payload.bytes, src, metadata).await;
+    if reader_flush.is_flushed() {
+        return None;
+    }
 
     let session = inner.nat_table.get(&key).map(|r| Arc::clone(r.value()))?;
     let mut readers = udp.reply_readers.lock();
@@ -631,7 +716,15 @@ async fn dispatch_udp(
     );
     track_flow_task(
         &udp.reply_tasks,
-        spawn_udp_reply_reader(key, session, (src, dst), udp, Arc::clone(inner), alive),
+        spawn_udp_reply_reader(
+            key,
+            session,
+            (src, dst),
+            udp,
+            Arc::clone(inner),
+            alive,
+            reader_flush,
+        ),
     );
     Some(closed)
 }
@@ -643,6 +736,7 @@ fn spawn_udp_reply_reader(
     udp: &UdpDispatch,
     tunnel_inner: Arc<meow_tunnel::tunnel::TunnelInner>,
     alive: watch::Sender<()>,
+    mut flush: UdpFlushWatch,
 ) -> JoinHandle<()> {
     let reply_tx = udp.reply_tx.clone();
     let reply_readers = udp.reply_readers.clone();
@@ -656,6 +750,8 @@ fn spawn_udp_reply_reader(
         check.tick().await;
         loop {
             tokio::select! {
+                biased;
+                () = flush.flushed() => break,
                 () = &mut relay => break,
                 () = reply_tx.closed() => break,
                 _ = check.tick() => {
@@ -1250,6 +1346,57 @@ mod tests {
         proxies.insert("DIRECT".into(), direct);
         tunnel.update_proxies(proxies, route.dialer_registry.clone());
         (dials, release)
+    }
+
+    #[test]
+    fn udp_queue_budget_limits_small_and_large_packets_and_returns_on_drop() {
+        let budget = Arc::new(Semaphore::new(3 * UDP_MIN_CHARGE));
+        let first = PendingDatagram::admit(Vec::new(), &budget).unwrap();
+        let large =
+            PendingDatagram::admit(Vec::with_capacity(2 * UDP_MIN_CHARGE), &budget).unwrap();
+        assert!(PendingDatagram::admit(vec![0], &budget).is_none());
+        drop(first);
+        assert!(PendingDatagram::admit(vec![0], &budget).is_some());
+        assert!(PendingDatagram::admit(Vec::with_capacity(UDP_MIN_CHARGE + 1), &budget).is_none());
+        drop(large);
+        assert_eq!(budget.available_permits(), 3 * UDP_MIN_CHARGE);
+    }
+
+    #[test]
+    fn udp_flush_cancels_a_pending_dial_and_discards_its_queue() {
+        let _serial = SERIAL.lock();
+        let remote = udp_remote();
+        let tun = UdpTun::start();
+        let (dials, release) = gate_direct(None);
+        tun.send(&remote, 0);
+        let _pending = dials.recv_timeout(Duration::from_secs(2)).unwrap();
+        tun.send(&remote, 1);
+        tun.send(&remote, 2);
+        // A different tuple on the same TUN confirms that lwIP has consumed
+        // the earlier packets before the network change.
+        let SocketAddr::V4(dst) = remote.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut probe = udp_packet(dst, 100);
+        probe[20..22].copy_from_slice(&40001u16.to_be_bytes());
+        tun.peer().send(&probe).unwrap();
+        dials.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let tunnel = engine::tunnel().unwrap();
+        tunnel.close_all_udp_sessions();
+        tun.send(&remote, 3);
+        let replacement = dials.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.close();
+        let (seq, from) = recv_sequence(&remote).unwrap();
+        assert_eq!(seq, 3);
+        assert_eq!(from.port(), replacement.port());
+        remote
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(
+            recv_sequence(&remote).is_err(),
+            "old queued packet escaped the flush"
+        );
     }
 
     #[test]
