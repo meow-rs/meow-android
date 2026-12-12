@@ -441,7 +441,7 @@ rules:
     #[test]
     fn the_traffic_ledger_is_on_with_hosts_unless_the_profile_says_otherwise() {
         assert_eq!(
-            traffic_ledger("rules: [MATCH,DIRECT]\n"),
+            traffic_ledger("rules: ['MATCH,DIRECT']\n"),
             (true, Default::default())
         );
         let (enable, options) = traffic_ledger("traffic-ledger:\n  hosts: false\n");
@@ -452,7 +452,7 @@ rules:
 
     #[test]
     fn the_logbook_is_on_unless_the_profile_turns_it_off() {
-        assert!(logbook_enabled("rules: [MATCH,DIRECT]\n"));
+        assert!(logbook_enabled("rules: ['MATCH,DIRECT']\n"));
         assert!(logbook_enabled("logbook: {}\n"));
         assert!(logbook_enabled("logbook:\n  enable: true\n"));
         assert!(!logbook_enabled("mode: rule\nlogbook:\n  enable: false\n"));
@@ -461,7 +461,8 @@ rules:
 
     #[tokio::test]
     async fn the_engine_records_notes_for_a_stripped_profile() {
-        let stripped = strip_and_inject("rules: [MATCH,DIRECT]\n", DnsUpstreams::Builtin).unwrap();
+        let stripped =
+            strip_and_inject("rules: ['MATCH,DIRECT']\n", DnsUpstreams::Builtin).unwrap();
         let config = meow_config::load_config_from_str(&stripped).await.unwrap();
         assert!(config.general.connection_notes);
     }
@@ -469,7 +470,7 @@ rules:
     #[tokio::test]
     async fn the_vpn_carries_ipv6_unless_the_profile_turns_it_off() {
         for (profile, want) in [("ipv6: false\n", false), ("ipv6: true\n", true), ("", true)] {
-            let yaml = format!("{profile}rules: [MATCH,DIRECT]\n");
+            let yaml = format!("{profile}rules: ['MATCH,DIRECT']\n");
             let stripped = strip_and_inject(&yaml, DnsUpstreams::Builtin).unwrap();
             let config = meow_config::load_config_from_str(&stripped).await.unwrap();
             assert_eq!(tun_ipv6(config.raw.ipv6), want, "{profile:?}");
@@ -537,11 +538,12 @@ rules:
     #[tokio::test]
     async fn a_profile_without_dns_loads_once() {
         let calls = AtomicUsize::new(0);
-        let loaded: Result<Loaded<()>> = load_with_dns_fallback("rules: [MATCH,DIRECT]\n", |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            async { anyhow::bail!("bad proxies") }
-        })
-        .await;
+        let loaded: Result<Loaded<()>> =
+            load_with_dns_fallback("rules: ['MATCH,DIRECT']\n", |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { anyhow::bail!("bad proxies") }
+            })
+            .await;
         assert_eq!(loaded.unwrap_err().to_string(), "bad proxies");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }

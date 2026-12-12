@@ -218,7 +218,7 @@ mod tests {
         let engine = start(
             &format!(
                 "dns:\n  store-fake-ip: true\n  nameserver: [\"udp://{nameserver}\"]\n\
-                 rules: [MATCH,DIRECT]\n"
+                 rules: ['MATCH,DIRECT']\n"
             ),
             DnsUpstreams::Profile,
             "live-dns",
@@ -282,7 +282,7 @@ mod tests {
         let _serial = SERIAL.lock();
         let _engine = start(
             "dns:\n  nameserver-policy:\n    'rule-set:missing': udp://127.0.0.1:1\n\
-             rules: [MATCH,DIRECT]\n",
+             rules: ['MATCH,DIRECT']\n",
             DnsUpstreams::Builtin,
             "live-dns-broken",
         );
