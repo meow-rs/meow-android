@@ -19,7 +19,13 @@ data class WifiIdentity(val isWifi: Boolean = false, val name: String? = null) {
     enum class Access { Ready, LocationOff, ForegroundDenied, BackgroundMissing }
 
     companion object {
+        fun supported(api: Int) = api >= 28
+
+        internal inline fun identify(api: Int, wifi: Boolean, name: () -> String?): WifiIdentity =
+            if (supported(api) && wifi) WifiIdentity(true, name()) else WifiIdentity()
+
         fun access(context: Context): Access = when {
+            !supported(Build.VERSION.SDK_INT) -> Access.Ready
             !LocationManagerCompat.isLocationEnabled(context.getSystemService(LocationManager::class.java)) ->
                 Access.LocationOff
             !granted(context, Manifest.permission.ACCESS_FINE_LOCATION) -> Access.ForegroundDenied
@@ -40,21 +46,21 @@ data class WifiIdentity(val isWifi: Boolean = false, val name: String? = null) {
             readName: Boolean,
         ): WifiIdentity {
             val wifi = network != null && capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            if (!wifi) return WifiIdentity()
-            if (!readName || access(context) != Access.Ready) return WifiIdentity(isWifi = true)
-            val name = try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    // The only modern source is transportInfo on our registered callback.
-                    normalizeWifiName((capabilities?.transportInfo as? WifiInfo)?.ssid)
-                } else {
-                    val info = context.getSystemService(ConnectivityManager::class.java).getNetworkInfo(network!!)
-                    val association = context.applicationContext.getSystemService(WifiManager::class.java).connectionInfo
-                    legacyWifiName(info?.isConnected == true, info?.extraInfo, association?.ssid)
+            return identify(Build.VERSION.SDK_INT, wifi) {
+                if (!readName || access(context) != Access.Ready) return@identify null
+                try {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        // The only modern source is transportInfo on our registered callback.
+                        normalizeWifiName((capabilities?.transportInfo as? WifiInfo)?.ssid)
+                    } else {
+                        val info = context.getSystemService(ConnectivityManager::class.java).getNetworkInfo(network!!)
+                        val association = context.applicationContext.getSystemService(WifiManager::class.java).connectionInfo
+                        legacyWifiName(info?.isConnected == true, info?.extraInfo, association?.ssid)
+                    }
+                } catch (_: SecurityException) {
+                    null
                 }
-            } catch (_: SecurityException) {
-                null
             }
-            return WifiIdentity(isWifi = true, name = name)
         }
     }
 }
