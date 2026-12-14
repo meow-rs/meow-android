@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WifiIdentityTest {
+    @Test fun onlyPhysicalCallbacksSupportIdentity() {
+        for (api in 24..27) {
+            assertEquals(WifiIdentity(), WifiIdentity.identify(api, true) { error("Unexpected name read") })
+        }
+        for (api in listOf(28, 30, 31)) {
+            assertEquals(WifiIdentity(true, "A"), WifiIdentity.identify(api, true) { "A" })
+        }
+    }
+
     @Test fun redactedAndEmptyNamesAreUnknown() {
         for (raw in listOf(null, "", "\"\"", "<unknown ssid>", "\"<unknown ssid>\"")) {
             assertNull(normalizeWifiName(raw))
