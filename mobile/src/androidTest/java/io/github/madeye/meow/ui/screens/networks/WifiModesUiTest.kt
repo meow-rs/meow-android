@@ -127,8 +127,7 @@ class WifiModesUiTest {
         compose.onNodeWithText(text(R.string.wifi_mode_label)).assertExists()
         compose.onNodeWithText(text(R.string.wifi_forget)).performClick()
         compose.runOnIdle {
-            assertEquals(WifiModeCommand.Action.Forget, command?.action)
-            assertEquals("HomeNet", command?.ssid)
+            assertEquals(WifiModeCommand.SetRule("HomeNet", null), command)
         }
     }
 
@@ -164,7 +163,7 @@ class WifiModesUiTest {
         compose.onNodeWithText(text(R.string.wifi_name_duplicate)).assertExists()
         compose.onNodeWithTag("wifi_name").performTextInput(" ")
         compose.onNodeWithText(text(R.string.wifi_done)).performClick()
-        compose.runOnIdle { assertEquals("HomeNet ", added?.ssid) }
+        compose.runOnIdle { assertEquals("HomeNet ", (added as? WifiModeCommand.SetRule)?.ssid) }
     }
 
     @Test fun permissionDisclosureShowsPrivacyPromisesAndActions() {

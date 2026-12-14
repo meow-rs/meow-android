@@ -67,6 +67,7 @@ internal class WifiModesRuntime(
     init {
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                RouteModeStore.default.migrate()
                 WifiModeStore.default.migrate()
             } catch (_: IOException) {
                 // The previous snapshot remains readable if migration could not commit.
@@ -111,7 +112,7 @@ internal class WifiModesRuntime(
             if (session?.id == id) {
                 session = null
                 applied = null
-                controller.newVisit()
+                controller.clearOverride()
                 reconcile()
             }
         }
@@ -130,9 +131,10 @@ internal class WifiModesRuntime(
 
     suspend fun command(command: WifiModeCommand): WifiModeCommand.Result =
         submit(WifiModeCommand.Result.Failed) {
-            reconcile()
+            // Recheck access before a network-specific write. Apply the result only once.
+            if (command is WifiModeCommand.Select || command is WifiModeCommand.SetRule) syncIdentity()
             val result = try {
-                controller.execute(command, defaultMode())
+                controller.execute(command)
             } catch (_: IOException) {
                 WifiModeCommand.Result.Failed
             }
@@ -151,7 +153,7 @@ internal class WifiModesRuntime(
     private fun defaultMode(): RouteMode =
         savedDefault ?: session?.profileMode ?: Core.currentProfile?.yamlContent?.let(RouteMode::configured) ?: RouteMode.Rule
 
-    private fun reconcile(): WifiModeState {
+    private fun syncIdentity() {
         access = WifiIdentity.access(context)
         val allowed = controller.config.enabled && access == WifiIdentity.Access.Ready
         if (allowed != readingName) {
@@ -160,6 +162,10 @@ internal class WifiModesRuntime(
             monitor.refreshIdentity(allowed)
         }
         controller.network(if (allowed) latestIdentity else latestIdentity.copy(name = null), physical?.generation ?: 0L)
+    }
+
+    private fun reconcile(): WifiModeState {
+        syncIdentity()
         val desired = controller.state(defaultMode(), access)
         val running = session
         val success = running == null || desired.mode == applied ||

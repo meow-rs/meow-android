@@ -60,12 +60,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import io.github.madeye.meow.AppGraph
 import io.github.madeye.meow.BuildConfig
-import androidx.compose.material3.SnackbarResult
 import io.github.madeye.meow.R
-import io.github.madeye.meow.api.RouteMode
 import io.github.madeye.meow.preference.WifiModeCommand
 import io.github.madeye.meow.ui.screens.networks.NetworksScreen
-import io.github.madeye.meow.ui.screens.networks.modeName
 import io.github.madeye.meow.ui.screens.networks.rememberWifiPermission
 import io.github.madeye.meow.bg.BaseService
 import io.github.madeye.meow.traffic.TrafficGroup
@@ -435,35 +432,8 @@ private fun HomeRoute(
     val startRefused = stringResource(R.string.home_start_refused)
     val wifi = state.wifiMode
     val actionFailed = stringResource(R.string.wifi_action_failed)
-    var pendingOverride by remember { mutableStateOf<Pair<String, RouteMode>?>(null) }
     val permission = rememberWifiPermission {
-        scope.launch { sendWifiCommand(WifiModeCommand(WifiModeCommand.Action.Refresh)) }
-    }
-
-    fun wifiAction(action: WifiModeCommand.Action) {
-        val visit = wifi?.visit ?: return
-        scope.launch {
-            if (sendWifiCommand(WifiModeCommand(action, visit = visit)) == WifiModeCommand.Result.Failed) {
-                snackbarHost.showSnackbar(actionFailed)
-            }
-        }
-    }
-
-    val temporaryMode = wifi?.overrideMode
-    val wifiName = wifi?.ssid
-    val undoMessage = if (temporaryMode != null && wifiName != null) {
-        stringResource(R.string.wifi_until_leave, modeName(temporaryMode), wifiName)
-    } else null
-    val undo = stringResource(R.string.wifi_undo)
-    LaunchedEffect(wifi?.visit, wifi?.undoId) {
-        if (wifi != null && undoMessage != null && pendingOverride == (wifi.visit to temporaryMode)) {
-            pendingOverride = null
-            if (snackbarHost.showSnackbar(undoMessage, undo) == SnackbarResult.ActionPerformed) {
-                sendWifiCommand(WifiModeCommand(WifiModeCommand.Action.Undo, visit = wifi.visit, undoId = wifi.undoId))
-            }
-        } else if (pendingOverride?.first != wifi?.visit) {
-            pendingOverride = null
-        }
+        scope.launch { sendWifiCommand(WifiModeCommand.Refresh) }
     }
 
     fun startVpn() {
@@ -523,20 +493,20 @@ private fun HomeRoute(
                 if (checked) connect() else viewModel.onDisconnect(context)
             },
             onSelectRouteMode = { mode ->
-                if (wifi != null && wifi.config.enabled && wifi.remembered != null) {
-                    pendingOverride = wifi.visit to mode
-                }
                 scope.launch {
-                    when (viewModel.selectRouteMode(mode, wifi?.visit)) {
-                        WifiModeCommand.Result.Failed -> snackbarHost.showSnackbar(actionFailed)
-                        else -> Unit
+                    if (viewModel.selectRouteMode(mode, wifi) == WifiModeCommand.Result.Failed) {
+                        snackbarHost.showSnackbar(actionFailed)
                     }
                 }
             },
             onNetworks = onNetworks,
             onRememberWifi = {
                 permission.remember {
-                    wifiAction(WifiModeCommand.Action.Remember)
+                    if (wifi?.ssid != null) scope.launch {
+                        if (sendWifiCommand(wifi.remember()) != WifiModeCommand.Result.Applied) {
+                            snackbarHost.showSnackbar(actionFailed)
+                        }
+                    }
                 }
             },
             onFixWifi = permission.fix,
@@ -915,7 +885,7 @@ private fun NetworksRoute(onBack: () -> Unit) {
     val snackbarHost = remember { SnackbarHostState() }
     val actionFailed = stringResource(R.string.wifi_action_failed)
     val permission = rememberWifiPermission {
-        scope.launch { sendWifiCommand(WifiModeCommand(WifiModeCommand.Action.Refresh)) }
+        scope.launch { sendWifiCommand(WifiModeCommand.Refresh) }
     }
     MeowScaffold(title = stringResource(R.string.wifi_networks), navigationIcon = { BackButton(onBack) }) { padding ->
         state?.let { snapshot ->
@@ -926,10 +896,7 @@ private fun NetworksRoute(onBack: () -> Unit) {
                     permission.remember {
                         if (snapshot.ssid != null) {
                             scope.launch {
-                                val result = sendWifiCommand(
-                                    WifiModeCommand(WifiModeCommand.Action.Remember, visit = snapshot.visit),
-                                )
-                                if (result == WifiModeCommand.Result.Failed) snackbarHost.showSnackbar(actionFailed)
+                                if (sendWifiCommand(snapshot.remember()) != WifiModeCommand.Result.Applied) snackbarHost.showSnackbar(actionFailed)
                             }
                         }
                     }

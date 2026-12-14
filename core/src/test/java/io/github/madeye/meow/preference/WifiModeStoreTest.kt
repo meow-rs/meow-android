@@ -41,6 +41,32 @@ class WifiModeStoreTest {
         assertEquals(provisioned, WifiModeStore(legacy).load())
     }
 
+    @Test fun upgradeKeepsCurrentRulesAndMigratesOnlyTheLegacyDefault() {
+        val protected = folder.newFolder("protected", "no_backup")
+        val rules = protected.resolve("wifi_modes.json")
+        val json = """{"enabled":true,"rules":[{"ssid":" A ","mode":"direct","dns":"wifi"},{"ssid":"B","mode":"rule","dns":"profile"}]}"""
+        rules.writeText(json)
+        val config = WifiModeStore(rules)
+        val old = folder.newFolder("app", "no_backup").resolve("route_mode")
+        val current = protected.resolve("route_mode")
+        val defaults = RouteModeStore(current, old)
+        defaults.migrate()
+        assertNull(defaults.load())
+        old.writeText("global")
+        assertEquals(RouteMode.Global, defaults.load())
+        defaults.migrate()
+        config.migrate()
+        assertEquals(RouteMode.Global, RouteModeStore(current).load())
+        assertTrue(config.load().enabled)
+        assertEquals("wifi", config.load().find(" A ")?.dns)
+        assertEquals(RouteMode.Rule, config.load().find("B")?.routeMode)
+        assertEquals(json, rules.readText())
+        defaults.save(null)
+        defaults.migrate()
+        assertNull(RouteModeStore(current, old).load())
+        assertEquals("global", old.readText())
+    }
+
     @Test fun invalidFilesFallBackAndInvalidSaveKeepsLastSnapshot() {
         val file = folder.newFile("wifi_modes.json")
         val store = WifiModeStore(file)

@@ -87,7 +87,7 @@ class HomeViewModel(
         viewModelScope.launch {
             profiles.observeSelected().map { it?.yamlContent }.distinctUntilChanged().collect {
                 withContext(Dispatchers.IO) {
-                    vpn.wifiModeCommand(WifiModeCommand(WifiModeCommand.Action.Refresh))
+                    vpn.wifiModeCommand(WifiModeCommand.Refresh)
                 }
             }
         }
@@ -110,11 +110,11 @@ class HomeViewModel(
         vpn.requestStop(context)
     }
 
-    suspend fun selectRouteMode(mode: RouteMode, visit: String?): WifiModeCommand.Result = modeSwitch.withLock {
-        val current = visit ?: withTimeoutOrNull(2_000) { vpn.wifiModes.filterNotNull().first().visit }
+    suspend fun selectRouteMode(mode: RouteMode, snapshot: WifiModeState?): WifiModeCommand.Result = modeSwitch.withLock {
+        val current = snapshot ?: withTimeoutOrNull(2_000) { vpn.wifiModes.filterNotNull().first() }
             ?: return@withLock WifiModeCommand.Result.Failed
         val result = withContext(Dispatchers.IO) {
-            vpn.wifiModeCommand(WifiModeCommand(WifiModeCommand.Action.Select, mode, visit = current))
+            vpn.wifiModeCommand(current.select(mode))
         }
         if (result == WifiModeCommand.Result.Applied) analytics.routeModeSelect(mode.wire)
         result

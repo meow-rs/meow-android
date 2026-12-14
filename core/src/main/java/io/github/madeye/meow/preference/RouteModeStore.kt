@@ -12,11 +12,11 @@ import java.io.IOException
  *
  * The service writes it. Both processes can read a complete snapshot.
  */
-class RouteModeStore(private val file: File) {
+class RouteModeStore(private val file: File, private val legacy: File? = null) {
 
     fun load(): RouteMode? =
         try {
-            RouteMode.fromWire(file.readText())
+            (if (file.exists()) file else legacy)?.let { RouteMode.fromWire(it.readText()) }
         } catch (_: Exception) {
             // IOException for a missing/gone file; the wide catch keeps an
             // undeclared RuntimeException from aborting MeowInstance.start
@@ -24,14 +24,15 @@ class RouteModeStore(private val file: File) {
             null
         }
 
+    internal fun migrate() {
+        if (!file.exists()) load()?.let(::save)
+    }
+
     fun save(mode: RouteMode?) {
-        if (mode == null) {
-            if (!file.delete() && file.exists()) throw IOException("cannot remove $file")
-            return
-        }
+        // An explicit empty snapshot keeps a legacy fixed mode from resurfacing.
         val tmp = File(file.path + ".tmp")
         try {
-            tmp.writeText(mode.wire)
+            tmp.writeText(mode?.wire.orEmpty())
             if (!tmp.renameTo(file)) throw IOException("cannot replace $file")
         } finally {
             tmp.delete()
@@ -40,7 +41,9 @@ class RouteModeStore(private val file: File) {
 
     companion object {
         val default: RouteModeStore by lazy {
-            RouteModeStore(File(Core.deviceStorage.noBackupFilesDir, "route_mode"))
+            val context = Core.deviceStorage
+            val protected = context.createDeviceProtectedStorageContext()
+            RouteModeStore(File(protected.noBackupFilesDir, "route_mode"), File(context.noBackupFilesDir, "route_mode"))
         }
     }
 }

@@ -2,6 +2,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="wifi_networks">Networks</string>
     <string name="wifi_switch_title">Switch modes by Wi-Fi</string>
+    <string name="wifi_unsupported">Automatic switching requires Android 9 or later</string>
     <string name="wifi_switch_subtitle">Uses the networks below</string>
     <string name="wifi_connected_now">Connected now</string>
     <string name="wifi_connected_unnamed">Wi-Fi connected</string>
@@ -21,8 +22,6 @@
     <string name="wifi_remembered_here">%1$s · %2$s is remembered here</string>
     <string name="wifi_for_now">%1$s for now on %2$s</string>
     <string name="wifi_when_rejoin">%1$s again when you rejoin</string>
-    <string name="wifi_until_leave">%1$s until you leave %2$s</string>
-    <string name="wifi_undo">Undo</string>
     <string name="wifi_fix">Fix</string>
     <string name="wifi_location_off">Can\'t see the Wi-Fi name: Location is off</string>
     <string name="wifi_location_denied">Can\'t see the Wi-Fi name: Access denied</string>
