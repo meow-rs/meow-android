@@ -557,14 +557,15 @@ class MeowApi(
         val authenticated = request.newBuilder()
             .tag(AuthSnapshot::class.java, AuthSnapshot(secret()))
             .build()
-        val response = try {
-            client.newCall(authenticated).await()
+        try {
+            client.newCall(authenticated).awaitBody {
+                if (it.code !in okCodes) throw MeowApiException.Http(operation, it.code)
+                it.body?.string().orEmpty()
+            }
+        } catch (e: MeowApiException) {
+            throw e
         } catch (e: IOException) {
             throw MeowApiException.Unreachable(e)
-        }
-        response.use {
-            if (it.code !in okCodes) throw MeowApiException.Http(operation, it.code)
-            it.body?.string().orEmpty()
         }
     }
 
@@ -591,16 +592,24 @@ val MeowJson: Json = Json {
 private class StreamClosed(code: Int, reason: String) :
     IOException("websocket closed ($code${if (reason.isEmpty()) "" else ": $reason"})")
 
-internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+/** Keep cancellation attached to the call until the response is consumed. */
+internal suspend fun Call.awaitBody(read: (Response) -> String): String = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
-            // A response delivered after cancellation would otherwise leak
-            // its body and connection.
-            if (cont.isActive) cont.resume(response) else response.close()
+            val body = try {
+                response.use {
+                    if (!cont.isActive) return
+                    read(it)
+                }
+            } catch (e: Exception) {
+                cont.resumeWithException(e)
+                return
+            }
+            cont.resume(body)
         }
         override fun onFailure(call: Call, e: IOException) {
             if (!cont.isCancelled) cont.resumeWithException(e)
         }
     })
-    cont.invokeOnCancellation { runCatching { cancel() } }
 }
