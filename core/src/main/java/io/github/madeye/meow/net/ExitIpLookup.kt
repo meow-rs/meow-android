@@ -43,6 +43,8 @@ class ExitIpSource(val url: HttpUrl, internal val parse: (JsonObject) -> ExitIp)
         fun ipSb(url: HttpUrl = "https://api.ip.sb/geoip".toHttpUrl()) = ExitIpSource(url, ::parseIpSb)
         fun ipwhoIs(url: HttpUrl = "https://ipwho.is/".toHttpUrl()) = ExitIpSource(url, ::parseIpwhoIs)
         fun ipinfo(url: HttpUrl = "https://ipinfo.io/json".toHttpUrl()) = ExitIpSource(url, ::parseIpinfo)
+        fun internetData(url: HttpUrl = "https://api.internetdata.io/myip".toHttpUrl()) =
+            ExitIpSource(url, ::parseInternetData)
     }
 }
 
@@ -77,6 +79,7 @@ class ExitIpLookup(
         ExitIpSource.ipSb(),
         ExitIpSource.ipwhoIs(),
         ExitIpSource.ipinfo(),
+        ExitIpSource.internetData(),
     ),
     private val fetcher: ExitIpFetcher = okHttpFetcher(),
     private val totalTimeoutMs: Long = TOTAL_TIMEOUT_MS,
@@ -104,7 +107,7 @@ class ExitIpLookup(
                 .header("Accept", "application/json")
                 .build()
             client.newCall(request).await().use { response ->
-                // Rate limits come back as 403 (ip.sb) or 429 (ipinfo.io).
+                // Rate limits come back as 403 (ip.sb) or 429 (ipinfo.io, internetdata.io).
                 if (!response.isSuccessful) throw IOException("${url.host} returned HTTP ${response.code}")
                 response.body?.string().orEmpty()
             }
@@ -191,6 +194,23 @@ internal fun parseIpinfo(json: JsonObject): ExitIp {
         country = null,
         asn = match?.groupValues?.get(1)?.toIntOrNull(),
         org = if (match != null) match.groupValues[2].ifBlank { null } else org,
+    )
+}
+
+/**
+ * `{"ip": "…", "location": {"country": "FI", "country_name": "Finland"}, "asn": {"asn": 24940, "name": "…"}, …}`.
+ * A private address is `"is_bogon": true` with every other field empty.
+ */
+internal fun parseInternetData(json: JsonObject): ExitIp {
+    if (json.boolean("is_bogon") == true) throw IOException("internetdata.io: bogon address")
+    val location = json["location"] as? JsonObject
+    val asn = json["asn"] as? JsonObject
+    return ExitIp(
+        ip = json.requireIp("internetdata.io"),
+        countryCode = countryCode(location?.string("country")),
+        country = location?.string("country_name"),
+        asn = asn?.int("asn")?.takeIf { it > 0 },
+        org = asn?.string("name"),
     )
 }
 
