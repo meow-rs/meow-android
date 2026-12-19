@@ -7,6 +7,9 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
 import io.github.madeye.meow.bg.BaseService
+import io.github.madeye.meow.preference.WifiModeCommand
+import io.github.madeye.meow.preference.WifiModeState
+import kotlinx.serialization.json.Json
 import java.io.IOException
 import timber.log.Timber
 
@@ -17,6 +20,7 @@ class MeowConnection(private var listenForBandwidth: Boolean = false) : ServiceC
         fun stateChanged(state: BaseService.State, profileName: String, msg: String?)
         fun trafficUpdated(profileId: Long, stats: TrafficStats)
         fun trafficPersisted(profileId: Long)
+        fun wifiModeChanged(state: WifiModeState?) = Unit
     }
 
     private var callback: Callback? = null
@@ -86,6 +90,7 @@ class MeowConnection(private var listenForBandwidth: Boolean = false) : ServiceC
         bound = false
         // VPN runs in a separate :vpn process; if it dies (system kill, crash),
         // the UI would otherwise keep showing the last-known state.
+        callback?.wifiModeChanged(null)
         callback?.stateChanged(BaseService.State.Stopped, "", null)
         // Rebind immediately so registerCallback()/startListeningForBandwidth()
         // run against the new process instance as soon as it is up. Without
@@ -139,6 +144,20 @@ class MeowConnection(private var listenForBandwidth: Boolean = false) : ServiceC
             // Gone with its process, and the VPN with it.
             null
         }
+    }
+
+    /** Blocks until the service applies an ordered Wi-Fi mode command. */
+    fun wifiModeCommand(command: WifiModeCommand): WifiModeCommand.Result = try {
+        service?.wifiModeCommand(Json.encodeToString(command))
+            ?.let(WifiModeCommand.Result::valueOf) ?: WifiModeCommand.Result.Failed
+    } catch (_: RemoteException) {
+        WifiModeCommand.Result.Failed
+    }
+
+    override fun wifiModeChanged(state: String) {
+        if (service == null) return
+        runCatching { Json.decodeFromString<WifiModeState>(state) }
+            .onSuccess { callback?.wifiModeChanged(it) }
     }
 
     /** The running session's stats; null when no VPN runs or `:vpn` is not bound. */

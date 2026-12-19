@@ -57,6 +57,19 @@ class StringsParityTest {
     }
 
     @Test
+    fun `Wi-Fi mode strings have English and Chinese with matching format arguments`() {
+        val res = File("src/main/res")
+        val english = parse(File(res, "values/wifi_modes.xml")).strings
+        val chinese = parse(File(res, "values-zh-rCN/wifi_modes.xml")).strings
+        assertEquals(english.keys, chinese.keys)
+        assertTrue(english.isNotEmpty())
+        for ((key, value) in english) {
+            assertTrue(value.isNotBlank() && chinese.getValue(key).isNotBlank())
+            assertEquals(key, specifiers(value), specifiers(chinese.getValue(key)))
+        }
+    }
+
+    @Test
     fun `every locale defines the same plurals`() {
         val drift = catalogs.associate { catalog ->
             catalog.label to Drift(

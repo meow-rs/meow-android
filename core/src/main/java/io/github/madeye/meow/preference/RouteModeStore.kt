@@ -10,17 +10,13 @@ import java.io.IOException
  * it survives reconnects and `:vpn` restarts. `null` until the user picks one,
  * meaning "follow the profile's `mode:`".
  *
- * The UI process writes it and `:vpn` reads it, so it cannot live in
- * [DataStore]: SharedPreferences loads its file once per process and never
- * re-reads it, and `:vpn` stays alive as long as an Activity is bound to the
- * service, so a later engine start would see the value from its first read.
- * A one-line file is read fresh every time.
+ * The service writes it. Both processes can read a complete snapshot.
  */
-class RouteModeStore(private val file: File) {
+class RouteModeStore(private val file: File, private val legacy: File? = null) {
 
     fun load(): RouteMode? =
         try {
-            RouteMode.fromWire(file.readText())
+            (if (file.exists()) file else legacy)?.let { RouteMode.fromWire(it.readText()) }
         } catch (_: Exception) {
             // IOException for a missing/gone file; the wide catch keeps an
             // undeclared RuntimeException from aborting MeowInstance.start
@@ -28,10 +24,15 @@ class RouteModeStore(private val file: File) {
             null
         }
 
-    fun save(mode: RouteMode) {
+    internal fun migrate() {
+        if (!file.exists()) load()?.let(::save)
+    }
+
+    fun save(mode: RouteMode?) {
+        // An explicit empty snapshot keeps a legacy fixed mode from resurfacing.
         val tmp = File(file.path + ".tmp")
         try {
-            tmp.writeText(mode.wire)
+            tmp.writeText(mode?.wire.orEmpty())
             if (!tmp.renameTo(file)) throw IOException("cannot replace $file")
         } finally {
             tmp.delete()
@@ -40,7 +41,9 @@ class RouteModeStore(private val file: File) {
 
     companion object {
         val default: RouteModeStore by lazy {
-            RouteModeStore(File(Core.deviceStorage.noBackupFilesDir, "route_mode"))
+            val context = Core.deviceStorage
+            val protected = context.createDeviceProtectedStorageContext()
+            RouteModeStore(File(protected.noBackupFilesDir, "route_mode"), File(context.noBackupFilesDir, "route_mode"))
         }
     }
 }

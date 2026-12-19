@@ -61,6 +61,9 @@ import androidx.navigation.toRoute
 import io.github.madeye.meow.AppGraph
 import io.github.madeye.meow.BuildConfig
 import io.github.madeye.meow.R
+import io.github.madeye.meow.preference.WifiModeCommand
+import io.github.madeye.meow.ui.screens.networks.NetworksScreen
+import io.github.madeye.meow.ui.screens.networks.rememberWifiPermission
 import io.github.madeye.meow.bg.BaseService
 import io.github.madeye.meow.traffic.TrafficGroup
 import io.github.madeye.meow.traffic.TrafficRow
@@ -134,7 +137,9 @@ import io.github.madeye.meow.ui.util.rememberNotificationPermissionRequest
 import io.github.madeye.meow.ui.util.writeText
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
@@ -227,6 +232,7 @@ private fun MeowNavHost(
                 },
                 onProxyServers = { navController.navigate(Dest.ProxyServers) },
                 onRules = { navController.navigate(Dest.Rules()) },
+                onNetworks = { navController.navigate(Dest.Networks) },
                 onOpenTraffic = { route -> navController.navigate(route) },
                 bottomBar = { BottomBar(navController, onTab) },
             )
@@ -252,9 +258,12 @@ private fun MeowNavHost(
             SettingsRoute(
                 snackbarHost = snackbarHost,
                 onPerAppProxy = { navController.navigate(Dest.PerAppProxy) },
+                onNetworks = { navController.navigate(Dest.Networks) },
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
+
+        composable<Dest.Networks> { NetworksRoute(onBack = navController::popBackStack) }
 
         composable<Dest.Subscriptions> { entry ->
             // Home's entry is always on the stack under this page, so the
@@ -397,6 +406,7 @@ private fun HomeRoute(
     onOpenSubscriptions: () -> Unit,
     onProxyServers: () -> Unit,
     onRules: () -> Unit,
+    onNetworks: () -> Unit,
     onOpenTraffic: (Dest) -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
@@ -420,6 +430,11 @@ private fun HomeRoute(
     val askForNotifications = rememberNotificationPermissionRequest()
     val scope = rememberCoroutineScope()
     val startRefused = stringResource(R.string.home_start_refused)
+    val wifi = state.wifiMode
+    val actionFailed = stringResource(R.string.wifi_action_failed)
+    val permission = rememberWifiPermission {
+        scope.launch { sendWifiCommand(WifiModeCommand.Refresh) }
+    }
 
     fun startVpn() {
         if (!startVpnService(context)) {
@@ -458,6 +473,7 @@ private fun HomeRoute(
     MeowScaffold(
         title = stringResource(R.string.app_name),
         bottomBar = bottomBar,
+        snackbarHost = { SnackbarHost(snackbarHost) },
         actions = {
             IconButton(
                 onClick = onOpenSubscriptions,
@@ -476,7 +492,24 @@ private fun HomeRoute(
             onToggle = { checked ->
                 if (checked) connect() else viewModel.onDisconnect(context)
             },
-            onSelectRouteMode = viewModel::onSelectRouteMode,
+            onSelectRouteMode = { mode ->
+                scope.launch {
+                    if (viewModel.selectRouteMode(mode, wifi) == WifiModeCommand.Result.Failed) {
+                        snackbarHost.showSnackbar(actionFailed)
+                    }
+                }
+            },
+            onNetworks = onNetworks,
+            onRememberWifi = {
+                permission.remember {
+                    if (wifi?.ssid != null) scope.launch {
+                        if (sendWifiCommand(wifi.remember()) != WifiModeCommand.Result.Applied) {
+                            snackbarHost.showSnackbar(actionFailed)
+                        }
+                    }
+                }
+            },
+            onFixWifi = permission.fix,
             exitIp = exitIpState,
             exitNat = exitNatState,
             onRefreshExitIp = exitIp::refresh,
@@ -492,9 +525,6 @@ private fun HomeRoute(
             },
         )
     }
-    // ProfileReloadNotice's snackbars: a background update can restart the
-    // VPN while Home is showing.
-    SnackbarHost(snackbarHost)
 }
 
 /** How often Home's top traffic card reads the ledger again while shown. */
@@ -845,10 +875,44 @@ private fun narrowed(
     )
 }
 
+private suspend fun sendWifiCommand(command: WifiModeCommand): WifiModeCommand.Result =
+    withContext(Dispatchers.IO) { AppGraph.vpn.wifiModeCommand(command) }
+
+@Composable
+private fun NetworksRoute(onBack: () -> Unit) {
+    val state by AppGraph.vpn.wifiModes.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val snackbarHost = remember { SnackbarHostState() }
+    val actionFailed = stringResource(R.string.wifi_action_failed)
+    val permission = rememberWifiPermission {
+        scope.launch { sendWifiCommand(WifiModeCommand.Refresh) }
+    }
+    MeowScaffold(title = stringResource(R.string.wifi_networks), navigationIcon = { BackButton(onBack) }) { padding ->
+        state?.let { snapshot ->
+            NetworksScreen(
+                state = snapshot,
+                padding = padding,
+                onRemember = {
+                    permission.remember {
+                        if (snapshot.ssid != null) {
+                            scope.launch {
+                                if (sendWifiCommand(snapshot.remember()) != WifiModeCommand.Result.Applied) snackbarHost.showSnackbar(actionFailed)
+                            }
+                        }
+                    }
+                },
+                onCommand = ::sendWifiCommand,
+            )
+        }
+    }
+    SnackbarHost(snackbarHost)
+}
+
 @Composable
 private fun SettingsRoute(
     snackbarHost: SnackbarHostState,
     onPerAppProxy: () -> Unit,
+    onNetworks: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = AppGraph.viewModelFactory)
@@ -877,6 +941,7 @@ private fun SettingsRoute(
             state = state,
             contentPadding = padding,
             onPerAppProxy = onPerAppProxy,
+            onNetworks = onNetworks,
             onShowExitIpChange = viewModel::onShowExitIpChange,
             onBuiltinDnsChange = viewModel::onBuiltinDnsChange,
             onIpv6Change = viewModel::onIpv6Change,

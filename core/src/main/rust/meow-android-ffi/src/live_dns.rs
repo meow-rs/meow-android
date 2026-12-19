@@ -205,6 +205,60 @@ mod tests {
         running
     }
 
+    #[test]
+    fn mode_change_retires_udp_but_stale_and_repeated_commands_do_not() {
+        use meow_common::{Metadata, Network, TunnelMode};
+        let _serial = SERIAL.lock();
+        let _engine = start(
+            "mode: rule\nrules: ['MATCH,REJECT']\n",
+            DnsUpstreams::Profile,
+            "mode-switch",
+        );
+        let id = crate::ENGINE.lock().as_ref().unwrap().session_id;
+        let tunnel = crate::engine::tunnel().unwrap();
+        let inner = tunnel.inner();
+        let remote = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let src = "172.19.0.2:5000".parse().unwrap();
+        let dst = remote.local_addr().unwrap();
+        let send = || {
+            let meta = Metadata {
+                network: Network::Udp,
+                dst_ip: Some(dst.ip()),
+                dst_port: dst.port(),
+                ..Default::default()
+            };
+            crate::get_runtime().block_on(meow_tunnel::udp::handle_udp(inner, b"test", src, meta));
+        };
+        let switch = |session, mode| crate::set_session_mode(session, mode);
+        send();
+        let old = inner.nat_table.get(&(src, dst)).unwrap().value().clone();
+        assert_eq!(old.proxy_name.as_ref(), "REJECT");
+        let pending = inner.udp_flush_watch();
+        assert!(!switch(id + 1, TunnelMode::Direct));
+        assert!(switch(id, TunnelMode::Rule));
+        assert!(!pending.is_flushed());
+        assert!(Arc::ptr_eq(
+            &old,
+            inner.nat_table.get(&(src, dst)).unwrap().value()
+        ));
+
+        assert!(switch(id, TunnelMode::Direct));
+        assert!(
+            inner.nat_table.is_empty(),
+            "old route survived a mode change"
+        );
+        assert!(pending.is_flushed());
+        send();
+        remote
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0; 4];
+        assert_eq!(remote.recv_from(&mut buf).unwrap().0, 4);
+        assert_eq!(&buf, b"test");
+        assert!(switch(id, TunnelMode::Rule));
+        assert!(inner.nat_table.is_empty());
+    }
+
     /// Off and on again on a running engine: the queries move to the other
     /// upstreams, everything the tunnel and tun2socks resolve through moves
     /// with them, and the addresses answered before the switch still name

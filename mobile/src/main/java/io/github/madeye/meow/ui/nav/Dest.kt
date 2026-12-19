@@ -28,6 +28,8 @@ sealed interface Dest {
 
     @Serializable data object Settings : Dest
 
+    @Serializable data object Networks : Dest
+
     @Serializable data object Subscriptions : Dest
 
     @Serializable data object ProxyServers : Dest

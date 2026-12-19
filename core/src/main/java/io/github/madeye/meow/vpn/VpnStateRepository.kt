@@ -7,6 +7,8 @@ import io.github.madeye.meow.aidl.SessionStats
 import io.github.madeye.meow.aidl.TrafficStats
 import io.github.madeye.meow.bg.BaseService
 import io.github.madeye.meow.net.ProxyProbeTransport
+import io.github.madeye.meow.preference.WifiModeCommand
+import io.github.madeye.meow.preference.WifiModeState
 import io.github.madeye.meow.utils.Action
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +55,19 @@ class VpnStateRepository(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _wifiModes = MutableStateFlow<WifiModeState?>(null)
+    val wifiModes = _wifiModes.asStateFlow()
+
+    override fun wifiModeChanged(state: WifiModeState?) { _wifiModes.value = state }
+
+    fun wifiModeCommand(command: WifiModeCommand) = connection.wifiModeCommand(command)
+
     fun bind(context: Context) = connection.connect(context, this)
 
-    fun unbind(context: Context) = connection.disconnect(context)
+    fun unbind(context: Context) {
+        connection.disconnect(context)
+        _wifiModes.value = null
+    }
 
     /**
      * Re-reads the binder after a resume. The `:vpn` process can be killed while
