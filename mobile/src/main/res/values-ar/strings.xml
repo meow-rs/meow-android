@@ -61,6 +61,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">مجموعات البروكسي</string>
     <string name="proxy_no_groups">لم يُعثر على أي مجموعة بروكسي.</string>
+    <string name="proxy_groups_refresh_failed">تعذّر تحميل مجموعات الوكيل.</string>
+    <string name="proxy_groups_refresh_stale">تعذّر التحديث. تُعرض آخر مجموعات وكيل معروفة.</string>
     <string name="proxy_no_subscription_hint">لم يُحدَّد أي اشتراك.\nأضِف اشتراكًا من تبويب «الرئيسية».</string>
     <string name="proxy_groups_disconnected">اتصل بشبكة VPN من تبويب «الرئيسية» لتحميل مجموعات البروكسي.</string>
     <string name="proxy_groups_connecting">جارٍ الاتصال — ستظهر المجموعات بعد تشغيل النواة.</string>
