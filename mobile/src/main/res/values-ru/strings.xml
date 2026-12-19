@@ -246,6 +246,8 @@
     <string name="settings_show_exit_ip_desc">Определяет ваш внешний IP на вкладке «Главная» через ip.sb, ipwho.is или ipinfo.io</string>
     <string name="settings_start_on_boot">Запуск при включении</string>
     <string name="settings_start_on_boot_desc">Подключает VPN при включении телефона. На некоторых телефонах нужно также разрешить автозапуск Meow в настройках системы.</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">Пропускать IPv6 через VPN. Выключено, пока вы сами не включите. Переподключитесь, чтобы применить.</string>
     <string name="boot_connect_title">Не удалось подключиться при запуске</string>
     <string name="boot_connect_text">Нажмите, чтобы подключиться</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>

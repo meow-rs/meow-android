@@ -238,6 +238,8 @@
     <string name="settings_show_exit_ip_desc">آی‌پی عمومی شما را در صفحهٔ خانه از طریق ip.sb یا ipwho.is یا ipinfo.io بررسی می‌کند</string>
     <string name="settings_start_on_boot">اجرا هنگام روشن شدن</string>
     <string name="settings_start_on_boot_desc">با روشن شدن گوشی، VPN را وصل می‌کند. در برخی گوشی‌ها باید اجرای خودکار Meow را هم در تنظیمات سیستم مجاز کنید.</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">\u200FIPv6 را از VPN عبور می‌دهد. تا وقتی روشن نکنید خاموش می‌ماند. برای اعمال، دوباره وصل شوید.</string>
     <string name="boot_connect_title">اتصال هنگام روشن شدن انجام نشد</string>
     <string name="boot_connect_text">برای اتصال ضربه بزنید</string>
     <string name="settings_privacy_policy">سیاست حفظ حریم خصوصی</string>
