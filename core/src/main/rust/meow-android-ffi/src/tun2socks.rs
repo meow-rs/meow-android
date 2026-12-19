@@ -1062,7 +1062,8 @@ mod tests {
         let nameserver = rt.block_on(txt_nameserver());
         let profile =
             format!("dns:\n  nameserver: [\"udp://{nameserver}\"]\nrules: ['MATCH,DIRECT']\n");
-        let stripped = engine::strip_and_inject(&profile, engine::DnsUpstreams::Profile).unwrap();
+        let stripped =
+            engine::strip_and_inject(&profile, engine::DnsUpstreams::Profile, false).unwrap();
         let config = rt
             .block_on(meow_config::load_config_from_str(&stripped))
             .unwrap();
