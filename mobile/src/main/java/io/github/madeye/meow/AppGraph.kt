@@ -18,6 +18,7 @@ import io.github.madeye.meow.net.ProxyProber
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsPreference
 import io.github.madeye.meow.preference.ExitIpPreference
+import io.github.madeye.meow.preference.Ipv6Preference
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.preference.ThemeModePreference
 import io.github.madeye.meow.repo.ConfigValidator
@@ -100,6 +101,8 @@ object AppGraph {
     val builtinDns: BuiltinDnsPreference by lazy {
         BuiltinDnsPreference(scope) { vpn.applyBuiltinDns(it) }
     }
+    /** Settings' IPv6 switch. The next VPN connect reads the file. */
+    val ipv6: Ipv6Preference by lazy { Ipv6Preference() }
     val exitIpLookup: ExitIpLookup by lazy { ExitIpLookup() }
     val ipGeoLookup: IpGeoLookup by lazy { IpGeoLookup { MeowInstance.homeDir(appContext) } }
     val logbookReader: LogbookReader by lazy { LogbookReader { MeowInstance.homeDir(appContext) } }
@@ -205,6 +208,7 @@ object AppGraph {
                     appVersions,
                     showExitIp,
                     builtinDns,
+                    ipv6,
                     themeMode,
                     startOnBoot,
                     // Null in the Play build, which may only update through

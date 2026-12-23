@@ -9,6 +9,7 @@ import io.github.madeye.meow.core.MeowCore
 import io.github.madeye.meow.database.ClashProfile
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsStore
+import io.github.madeye.meow.preference.Ipv6Store
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.traffic.TrafficNetwork
 import java.time.Instant
@@ -100,12 +101,22 @@ class MeowInstance(val profile: ClashProfile) {
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
         // Settings' "Built-in DNS" switch; off follows the profile's `dns:`.
         val builtinDns = BuiltinDnsStore.default.load()
+        // Settings' IPv6 switch overrides the profile's `ipv6:`. Off unless
+        // the user turned it on; the TUN is built from the value the engine
+        // records (see [tunIpv6]).
+        val ipv6 = Ipv6Store.default.load()
         // A fresh secret per start, so no other app on the device can use the
         // API; a profile that sets `secret:` keeps its own instead.
         // Before the start, so the traffic ledger counts days in the
         // device's zone from its first flush.
         pushTimeZone()
-        val result = MeowCore.nativeStartEngine("127.0.0.1:9090", ApiSecretStore.mint(), routeMode, builtinDns)
+        val result = MeowCore.nativeStartEngine(
+            "127.0.0.1:9090",
+            ApiSecretStore.mint(),
+            routeMode,
+            builtinDns,
+            ipv6,
+        )
         if (result != 0) {
             throw RuntimeException("Failed to start engine: ${MeowCore.nativeGetLastError()}")
         }
@@ -163,7 +174,7 @@ class MeowInstance(val profile: ClashProfile) {
         )
     }
 
-    /** Whether the started engine's profile lets the VPN carry IPv6. */
+    /** Whether the started engine's IPv6 switch lets the VPN carry IPv6. */
     fun tunIpv6(): Boolean = MeowCore.nativeTunIpv6()
 
     fun startTun2Socks(vpnService: android.net.VpnService, fd: Int) {

@@ -230,6 +230,8 @@
     <string name="settings_show_exit_ip_desc">Ana sayfada genel IP adresinizi ip.sb, ipwho.is veya ipinfo.io üzerinden sorgular</string>
     <string name="settings_start_on_boot">Açılışta başlat</string>
     <string name="settings_start_on_boot_desc">Telefon açıldığında VPN\'e bağlanır. Bazı telefonlarda ayrıca sistem ayarlarından Meow\'un otomatik başlatılmasına izin vermek gerekir.</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">IPv6\'yı VPN üzerinden yönlendirir. Siz açana kadar kapalıdır. Uygulamak için yeniden bağlanın.</string>
     <string name="boot_connect_title">Açılışta bağlanılamadı</string>
     <string name="boot_connect_text">Bağlanmak için dokunun</string>
     <string name="settings_privacy_policy">Gizlilik Politikası</string>

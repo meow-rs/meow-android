@@ -693,6 +693,9 @@ async fn dispatch_udp(
         );
     }
 
+    if reader_flush.is_flushed() {
+        return None;
+    }
     meow_tunnel::udp::handle_udp(inner, &payload.bytes, src, metadata).await;
     if reader_flush.is_flushed() {
         return None;
@@ -1119,7 +1122,7 @@ mod tests {
             *crate::HOME_DIR.lock() = Some(meow.to_str().unwrap().to_string());
             let mut running = Self { home, tun: None };
             assert_eq!(
-                crate::start_engine(None, None, None, engine::DnsUpstreams::Profile),
+                crate::start_engine(None, None, None, engine::DnsUpstreams::Profile, false),
                 0,
                 "{}",
                 crate::get_error()
@@ -1710,7 +1713,8 @@ mod tests {
         let nameserver = rt.block_on(txt_nameserver());
         let profile =
             format!("dns:\n  nameserver: [\"udp://{nameserver}\"]\nrules: ['MATCH,DIRECT']\n");
-        let stripped = engine::strip_and_inject(&profile, engine::DnsUpstreams::Profile).unwrap();
+        let stripped =
+            engine::strip_and_inject(&profile, engine::DnsUpstreams::Profile, false).unwrap();
         let config = rt
             .block_on(meow_config::load_config_from_str(&stripped))
             .unwrap();
