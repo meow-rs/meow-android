@@ -1,9 +1,17 @@
 package io.github.madeye.meow.api
 
 import io.github.madeye.meow.aidl.ByteTotals
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -115,6 +123,40 @@ class MeowApiTest {
         }
         one.await(); two.await()
         assertEquals(listOf("Bearer old-engine", "Bearer old-engine"), tokens.toList())
+    }
+
+    @Test
+    fun `cancelling after body reads begin cancels the HTTP call`() = runBlocking {
+        val readingBody = CompletableDeferred<Call>()
+        val client = OkHttpClient.Builder()
+            .readTimeout(5, TimeUnit.SECONDS)
+            .eventListener(object : EventListener() {
+                override fun responseBodyStart(call: Call) {
+                    readingBody.complete(call)
+                }
+            })
+            .build()
+        server.enqueue(MockResponse().setBody("{}").throttleBody(1, 1, TimeUnit.SECONDS))
+
+        val request = async { MeowApi(server.url("/"), client).configs() }
+        val call = withTimeout(3_000) { readingBody.await() }
+        withTimeout(3_000) { request.cancelAndJoin() }
+
+        assertTrue(call.isCanceled())
+    }
+
+    @Test
+    fun `an interrupted response body is reported as unreachable`() = runTest {
+        server.enqueue(
+            MockResponse().setBody("x".repeat(4096)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+        )
+
+        try {
+            api.configs()
+            fail("Expected an interrupted response")
+        } catch (e: MeowApiException.Unreachable) {
+            assertTrue(e.cause is java.io.IOException)
+        }
     }
 
     @Test
