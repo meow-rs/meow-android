@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import io.github.madeye.meow.analytics.Analytics
 import io.github.madeye.meow.api.GroupDelayTester
 import io.github.madeye.meow.api.MeowApi
-import io.github.madeye.meow.api.MeowApiException
 import io.github.madeye.meow.api.RouteMode
 import io.github.madeye.meow.bg.BaseService
 import io.github.madeye.meow.repo.ProfileRepository
@@ -106,8 +105,8 @@ class ProxyGroupsViewModel(
 
     init {
         viewModelScope.launch {
-            combine(vpn.state, selectedId, ::Pair).collect { (state, selected) ->
-                if (!snapshots.updateProfile(state == BaseService.State.Connected, selected)) return@collect
+            combine(vpn.state, selectedId, vpn.sessionGeneration, ::Triple).collect { (state, selected, session) ->
+                if (!snapshots.updateProfile(state == BaseService.State.Connected, selected, session)) return@collect
                 refreshJob?.cancel()
                 val previousTests = testJobs.values.toList()
                 testJobs.clear()
@@ -149,7 +148,7 @@ class ProxyGroupsViewModel(
                 // Persist the pick so it can be replayed on the next connect.
                 if (isCurrentProfile(profileId)) profiles.saveSelectedProxy(profileId, node)
                 loadGroups()
-            } catch (e: MeowApiException) {
+            } catch (e: IOException) {
                 // The engine is the source of truth; a failed select simply
                 // leaves the previous node in place on the next refresh.
                 loadGroups()
@@ -207,7 +206,7 @@ class ProxyGroupsViewModel(
         return viewModelScope.launch {
             // Read first: the mode decides whether GLOBAL is listed.
             val mode = loadRouteMode()
-            val dialers = loadDialers()
+            val dialers = loadDialers(profileId)
             val resultGroups = try {
                 val result = api.proxies()
                 result.visibleGroups(mode).map { group ->
@@ -241,8 +240,8 @@ class ProxyGroupsViewModel(
         }.also { refreshJob = it }
     }
 
-    private suspend fun loadDialers(): Map<String, String> = try {
-        profiles.getSelected()?.yamlContent?.let(::proxyDialersFromYaml).orEmpty()
+    private suspend fun loadDialers(profileId: Long): Map<String, String> = try {
+        profiles.getById(profileId)?.yamlContent?.let(::proxyDialersFromYaml).orEmpty()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

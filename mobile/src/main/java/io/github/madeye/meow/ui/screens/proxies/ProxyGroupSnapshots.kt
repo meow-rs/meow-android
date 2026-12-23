@@ -11,18 +11,26 @@ internal class ProxyGroupSnapshots {
     var current = Snapshot()
         private set
     private var connectedProfileId: Long? = null
+    private var connectedSession: Long? = null
     private var revision = 0L
 
-    fun updateProfile(connected: Boolean, selected: Long?): Boolean {
+    fun updateProfile(connected: Boolean, selected: Long?, session: Long = 0L): Boolean {
+        val sessionChanged: Boolean
         if (!connected) {
+            sessionChanged = false
             connectedProfileId = null
-        } else if (connectedProfileId == null) {
+            connectedSession = null
+        } else if (connectedSession != session || connectedProfileId == null) {
+            sessionChanged = connectedSession != null && connectedSession != session
+            connectedSession = if (selected != null) session else null
             connectedProfileId = selected
+        } else {
+            sessionChanged = false
         }
         // Selection can change before the VPN restarts. Keep replies from
         // the old controller out of the newly selected profile's snapshot.
         val profileId = selected.takeIf { it == connectedProfileId }
-        if (current.profileId == profileId) return false
+        if (current.profileId == profileId && !sessionChanged) return false
         revision++
         current = Snapshot(profileId)
         return true

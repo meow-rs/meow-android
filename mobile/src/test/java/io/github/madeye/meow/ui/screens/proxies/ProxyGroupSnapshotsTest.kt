@@ -71,4 +71,38 @@ class ProxyGroupSnapshotsTest {
         assertFalse(state.current.refreshFailed)
         assertEquals(groups, state.current.groups)
     }
+
+    @Test
+    fun `a conflated reconnect activates a newly selected profile`() {
+        val state = ProxyGroupSnapshots()
+        assertTrue(state.updateProfile(connected = true, selected = 1, session = 1))
+        state.finishRefresh(state.beginRefresh(), groups)
+        assertTrue(state.updateProfile(connected = true, selected = 2, session = 1))
+        assertEquals(null, state.current.profileId)
+
+        assertTrue(state.updateProfile(connected = true, selected = 2, session = 2))
+        assertEquals(2L, state.current.profileId)
+        assertTrue(state.current.groups.isEmpty())
+    }
+
+    @Test
+    fun `a conflated reconnect of the same profile clears stale groups`() {
+        val state = ProxyGroupSnapshots()
+        assertTrue(state.updateProfile(connected = true, selected = 1, session = 1))
+        state.finishRefresh(state.beginRefresh(), groups)
+        val old = state.beginRefresh()
+
+        assertTrue(state.updateProfile(connected = true, selected = 1, session = 2))
+        assertFalse(state.finishRefresh(old, groups))
+        assertEquals(1L, state.current.profileId)
+        assertTrue(state.current.groups.isEmpty())
+    }
+
+    @Test
+    fun `initial null selection does not pin the session before Room emits`() {
+        val state = ProxyGroupSnapshots()
+        assertFalse(state.updateProfile(connected = true, selected = null, session = 1))
+        assertTrue(state.updateProfile(connected = true, selected = 1, session = 1))
+        assertEquals(1L, state.current.profileId)
+    }
 }
