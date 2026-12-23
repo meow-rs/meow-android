@@ -213,6 +213,7 @@ fn start_engine(
     secret: Option<String>,
     mode: Option<TunnelMode>,
     dns: engine::DnsUpstreams,
+    ipv6: bool,
 ) -> i32 {
     logging::bridge_log("start_engine: acquiring ENGINE lock");
     let mut engine = ENGINE.lock();
@@ -222,7 +223,9 @@ fn start_engine(
     }
 
     let rt = get_runtime();
-    match rt.block_on(async { start_engine_async(external_controller, secret, mode, dns).await }) {
+    match rt
+        .block_on(async { start_engine_async(external_controller, secret, mode, dns, ipv6).await })
+    {
         Ok(state) => {
             logging::bridge_log("start_engine: engine started successfully");
             *engine = Some(state);
@@ -244,6 +247,7 @@ async fn start_engine_async(
     secret: Option<String>,
     mode: Option<TunnelMode>,
     dns: engine::DnsUpstreams,
+    ipv6: bool,
 ) -> Result<EngineState, anyhow::Error> {
     install_tracing_subscriber();
 
@@ -277,7 +281,7 @@ async fn start_engine_async(
     let (loaded, loaded_from) = match config_path.as_deref() {
         Some(path) if std::path::Path::new(path).exists() => {
             logging::bridge_log(&format!(
-                "start_engine_async: loading config from {path}, DNS upstreams: {dns:?}"
+                "start_engine_async: loading config from {path}, DNS upstreams: {dns:?}, ipv6={ipv6}"
             ));
             // The logbook opens under the engine home (`XDG_CONFIG_HOME`,
             // set above) before the load, so the load's own events — a
@@ -288,7 +292,7 @@ async fn start_engine_async(
             meow_common::traffic_ledger::apply(ledger, ledger_options);
             let stripped_path = engine::sibling_stripped_path(path);
             (
-                engine::load_stripped_config(path, dns).await?,
+                engine::load_stripped_config(path, dns, ipv6).await?,
                 stripped_path.to_str().map(str::to_string),
             )
         }
@@ -296,7 +300,8 @@ async fn start_engine_async(
             logging::bridge_log("start_engine_async: using minimal config");
             meow_common::logbook::apply(true);
             meow_common::traffic_ledger::apply(true, Default::default());
-            let stripped = engine::strip_and_inject(MINIMAL_CONFIG, engine::DnsUpstreams::Builtin)?;
+            let stripped =
+                engine::strip_and_inject(MINIMAL_CONFIG, engine::DnsUpstreams::Builtin, ipv6)?;
             let loaded = engine::Loaded {
                 config: meow_config::load_config_from_str(&stripped).await?,
                 profile_dns: None,
@@ -367,7 +372,12 @@ async fn start_engine_async(
     // in both directions, which TUN netstack flows need since keepalive
     // never reaches them.
     tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
-    tunnel.update_routing(config.proxies, config.rules, config.dialer_registry);
+    tunnel.update_routing(
+        config.proxies,
+        config.rules,
+        config.sub_rules,
+        config.dialer_registry,
+    );
     // The UDP NAT sweeper: evicts sessions idle in both directions (the
     // tun2socks reply readers touch the same clock on every reply).
     tunnel.spawn_background_tasks();
@@ -415,8 +425,9 @@ async fn start_engine_async(
     if let Some(api_addr) = config.api.external_controller {
         let api_server = ApiServer::new(
             tunnel.clone(),
-            api_addr,
+            Some(api_addr),
             config.api.secret.clone(),
+            config.api.cors.clone(),
             // No config path: the app restarts the engine to apply a config,
             // and `PUT /configs` must not persist into the stripped copy.
             None,
@@ -432,6 +443,8 @@ async fn start_engine_async(
             None,
             dns_server,
             config.provider_dialer_registry.clone(),
+            // Android has no NTP supervisor to reconcile on API commits.
+            None,
         );
         handles.push(tokio::spawn(async move {
             if let Err(e) = api_server.run().await {
@@ -533,6 +546,7 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
     secret: JString,
     mode: JString,
     builtin_dns: jboolean,
+    ipv6: jboolean,
 ) -> jint {
     let addr_str: String = env.get_string(&addr).map(|s| s.into()).unwrap_or_default();
     let secret_str: String = env
@@ -545,6 +559,7 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
         Some(secret_str),
         parse_mode_override(&mode_str),
         dns_upstreams(builtin_dns),
+        ipv6 != JNI_FALSE,
     )
 }
 
@@ -713,7 +728,9 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeValidateCo
     // `external-controller: :9090` shorthand, stripped at start but fatal
     // to a raw parse.
     // Boxed for the same reason as in `engine::load_stripped_config`.
-    let load = crate::engine::load_with_dns_fallback(&yaml_str, |stripped| {
+    // IPv6 defaults off here. A running session writes the settings switch
+    // into `ipv6:`; that bool does not change whether the YAML loads.
+    let load = crate::engine::load_with_dns_fallback(&yaml_str, false, |stripped| {
         Box::pin(async move { meow_config::load_config_from_str(&stripped).await })
     });
     match get_runtime().block_on(load) {
@@ -753,8 +770,9 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeApiSecret(
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// Whether `VpnService` routes IPv6 into the TUN for the running engine's
-/// profile (see `engine::tun_ipv6`); false when the engine is stopped.
+/// Whether `VpnService` routes IPv6 into the TUN for the running engine
+/// (Settings' IPv6 switch, written into `ipv6:` — see `engine::tun_ipv6`);
+/// false when the engine is stopped.
 #[no_mangle]
 pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeTunIpv6(
     _env: JNIEnv,

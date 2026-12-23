@@ -14,8 +14,15 @@ object MeowCore {
      * [mode] overrides the config's `mode:` (`rule`/`global`/`direct`); empty keeps it.
      * [builtinDns] drops the profile's DNS upstreams for the built-in pool;
      * [nativeSetBuiltinDns] flips it on the running engine.
+     * [ipv6] overwrites the profile's `ipv6:`. Settings' switch, default off.
      */
-    external fun nativeStartEngine(addr: String, secret: String, mode: String, builtinDns: Boolean): Int
+    external fun nativeStartEngine(
+        addr: String,
+        secret: String,
+        mode: String,
+        builtinDns: Boolean,
+        ipv6: Boolean,
+    ): Int
 
     /**
      * Puts the running engine on the built-in pool ([builtinDns]) or the
@@ -28,8 +35,8 @@ object MeowCore {
     /** The running engine's API secret; empty when it is stopped or has none. */
     external fun nativeApiSecret(): String?
     /**
-     * Whether the VPN routes IPv6 for the running engine's profile: off only
-     * for an explicit `ipv6: false`, as in mihomo. False when it is stopped.
+     * Whether the VPN routes IPv6: Settings' IPv6 switch, as written into the
+     * running engine's `ipv6:`. False when it is stopped.
      */
     external fun nativeTunIpv6(): Boolean
     external fun nativeStopEngine()

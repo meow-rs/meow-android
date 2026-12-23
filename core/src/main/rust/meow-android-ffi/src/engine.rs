@@ -104,15 +104,20 @@ fn lists_anything(value: Option<&serde_yaml::Value>) -> bool {
 
 /// Strip the shorthand listener ports + explicit `listeners:` array +
 /// `sniffer:` block from a raw config YAML, replace its `dns:` block with
-/// [`engine_dns_block`] and default `connection-notes` to on. Operates on a
-/// generic `serde_yaml::Value` so unmodelled top-level keys (`tun:`,
+/// [`engine_dns_block`], default `connection-notes` to on, and write
+/// Settings' IPv6 switch into `ipv6:`. Operates on a generic
+/// `serde_yaml::Value` so unmodelled top-level keys (`tun:`,
 /// `experimental:`, `profile:`, etc.) round-trip unchanged.
-pub fn strip_and_inject(yaml: &str, upstreams: DnsUpstreams) -> Result<String> {
-    strip(yaml, upstreams).map(|(stripped, _)| stripped)
+pub fn strip_and_inject(yaml: &str, upstreams: DnsUpstreams, ipv6: bool) -> Result<String> {
+    strip(yaml, upstreams, ipv6).map(|(stripped, _)| stripped)
 }
 
 /// [`strip_and_inject`], also handing back the profile's own `dns:` block.
-fn strip(yaml: &str, upstreams: DnsUpstreams) -> Result<(String, Option<serde_yaml::Value>)> {
+fn strip(
+    yaml: &str,
+    upstreams: DnsUpstreams,
+    ipv6: bool,
+) -> Result<(String, Option<serde_yaml::Value>)> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(yaml).context("parsing config YAML")?;
     let mut profile_dns = None;
     if let serde_yaml::Value::Mapping(m) = &mut doc {
@@ -145,6 +150,14 @@ fn strip(yaml: &str, upstreams: DnsUpstreams) -> Result<(String, Option<serde_ya
         if !m.contains_key(&notes) {
             m.insert(notes, serde_yaml::Value::Bool(true));
         }
+        // Settings' IPv6 switch, over the profile's. Off by default: a
+        // subscription that sets `ipv6: true` must not put an IPv6 address
+        // on the TUN. The engine's `ipv6` also drops AAAA answers; the TUN
+        // address is what stops an app that brings its own IPv6 literal.
+        m.insert(
+            serde_yaml::Value::String("ipv6".into()),
+            serde_yaml::Value::Bool(ipv6),
+        );
     }
     let stripped = serde_yaml::to_string(&doc).context("serializing stripped config YAML")?;
     Ok((stripped, profile_dns))
@@ -161,12 +174,14 @@ pub fn api_secret(profile: Option<String>, minted: Option<String>) -> Option<Str
         .or(minted.filter(|s| !s.is_empty()))
 }
 
-/// Whether the VPN carries IPv6, from the profile's top-level `ipv6:`. Like
-/// mihomo, whose `parseIPV6` drops the TUN's IPv6 address only for an
-/// explicit `ipv6: false` (its `ipv6` defaults to on), an unset key keeps
-/// IPv6 on. The engine's `ipv6` only filters AAAA answers: an app that
-/// brings its own IPv6 address (HTTPDNS, a cached literal) would still
-/// reach DIRECT over IPv6 through a TUN that routes `::/0`.
+/// Whether the VPN carries IPv6, from the loaded config's top-level `ipv6:`.
+/// [`strip`] writes Settings' switch there before the load, and that switch
+/// defaults to off, so this is the switch once a session has started. An
+/// unset key still means on, as in mihomo, for a config that skipped the
+/// strip. The engine's `ipv6` only filters AAAA answers: an app that brings
+/// its own IPv6 address (HTTPDNS, a cached literal) would still reach DIRECT
+/// over IPv6 through a TUN that routes `::/0`, which is why the VPN omits
+/// that route when this is false.
 pub fn tun_ipv6(raw_ipv6: Option<bool>) -> bool {
     raw_ipv6.unwrap_or(true)
 }
@@ -218,13 +233,13 @@ pub struct Loaded<T> {
 /// config loads, so a DoT hostname the bootstrap servers cannot resolve
 /// would otherwise keep the engine from starting at all. When both loads
 /// fail, the first error is returned: it is the one the profile caused.
-pub async fn load_with_dns_fallback<T, F, Fut>(yaml: &str, load: F) -> Result<Loaded<T>>
+pub async fn load_with_dns_fallback<T, F, Fut>(yaml: &str, ipv6: bool, load: F) -> Result<Loaded<T>>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let (profile, profile_dns) = strip(yaml, DnsUpstreams::Profile)?;
-    let builtin = strip_and_inject(yaml, DnsUpstreams::Builtin)?;
+    let (profile, profile_dns) = strip(yaml, DnsUpstreams::Profile, ipv6)?;
+    let builtin = strip_and_inject(yaml, DnsUpstreams::Builtin, ipv6)?;
     let fallback = profile != builtin;
     let (config, upstreams) = match load(profile).await {
         Ok(config) => (config, DnsUpstreams::Profile),
@@ -263,6 +278,7 @@ impl Drop for TempFileGuard {
 pub async fn load_stripped_config(
     config_path: &str,
     upstreams: DnsUpstreams,
+    ipv6: bool,
 ) -> Result<Loaded<Config>> {
     let original = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config from {config_path}"))?;
@@ -281,9 +297,9 @@ pub async fn load_stripped_config(
         })
     };
     match upstreams {
-        DnsUpstreams::Profile => load_with_dns_fallback(&original, load).await,
+        DnsUpstreams::Profile => load_with_dns_fallback(&original, ipv6, load).await,
         DnsUpstreams::Builtin => {
-            let (stripped, profile_dns) = strip(&original, upstreams)?;
+            let (stripped, profile_dns) = strip(&original, upstreams, ipv6)?;
             Ok(Loaded {
                 config: load(stripped).await?,
                 profile_dns,
@@ -333,7 +349,7 @@ rules:
 
     #[test]
     fn profile_keeps_its_upstreams_on_pinned_plumbing() {
-        let stripped = strip_and_inject(PROFILE, DnsUpstreams::Profile).unwrap();
+        let stripped = strip_and_inject(PROFILE, DnsUpstreams::Profile, false).unwrap();
         let dns = dns_of(&stripped);
         assert_eq!(dns["enable"], serde_yaml::Value::from(true));
         assert_eq!(dns["listen"], serde_yaml::Value::from(""));
@@ -358,7 +374,7 @@ rules:
             "mode: rule\n",
             "dns: off\n",
         ] {
-            let dns = dns_of(&strip_and_inject(yaml, DnsUpstreams::Profile).unwrap());
+            let dns = dns_of(&strip_and_inject(yaml, DnsUpstreams::Profile, false).unwrap());
             assert_eq!(dns["nameserver"], list(BUILTIN_NAMESERVERS), "{yaml}");
             assert_eq!(
                 dns["default-nameserver"],
@@ -375,6 +391,7 @@ rules:
             &strip_and_inject(
                 "dns:\n  nameserver: []\n  fake-ip-filter: ['*.lan']\n",
                 DnsUpstreams::Profile,
+                false,
             )
             .unwrap(),
         );
@@ -383,7 +400,7 @@ rules:
 
     #[test]
     fn builtin_drops_the_profile_dns_block() {
-        let dns = dns_of(&strip_and_inject(PROFILE, DnsUpstreams::Builtin).unwrap());
+        let dns = dns_of(&strip_and_inject(PROFILE, DnsUpstreams::Builtin, false).unwrap());
         let keys: Vec<_> = dns.keys().filter_map(serde_yaml::Value::as_str).collect();
         assert_eq!(
             keys,
@@ -404,7 +421,7 @@ rules:
     fn connection_notes_default_on_but_the_profile_wins() {
         let notes = |yaml: &str, upstreams| {
             let doc: serde_yaml::Value =
-                serde_yaml::from_str(&strip_and_inject(yaml, upstreams).unwrap()).unwrap();
+                serde_yaml::from_str(&strip_and_inject(yaml, upstreams, false).unwrap()).unwrap();
             doc.get("connection-notes")
                 .and_then(serde_yaml::Value::as_bool)
         };
@@ -420,6 +437,7 @@ rules:
             &strip_and_inject(
                 "secret: hunter2\nexternal-controller: :9090\n",
                 DnsUpstreams::Profile,
+                false,
             )
             .unwrap(),
         )
@@ -441,7 +459,7 @@ rules:
     #[test]
     fn the_traffic_ledger_is_on_with_hosts_unless_the_profile_says_otherwise() {
         assert_eq!(
-            traffic_ledger("rules: [MATCH,DIRECT]\n"),
+            traffic_ledger("rules: ['MATCH,DIRECT']\n"),
             (true, Default::default())
         );
         let (enable, options) = traffic_ledger("traffic-ledger:\n  hosts: false\n");
@@ -452,7 +470,7 @@ rules:
 
     #[test]
     fn the_logbook_is_on_unless_the_profile_turns_it_off() {
-        assert!(logbook_enabled("rules: [MATCH,DIRECT]\n"));
+        assert!(logbook_enabled("rules: ['MATCH,DIRECT']\n"));
         assert!(logbook_enabled("logbook: {}\n"));
         assert!(logbook_enabled("logbook:\n  enable: true\n"));
         assert!(!logbook_enabled("mode: rule\nlogbook:\n  enable: false\n"));
@@ -461,25 +479,35 @@ rules:
 
     #[tokio::test]
     async fn the_engine_records_notes_for_a_stripped_profile() {
-        let stripped = strip_and_inject("rules: [MATCH,DIRECT]\n", DnsUpstreams::Builtin).unwrap();
+        let stripped =
+            strip_and_inject("rules: ['MATCH,DIRECT']\n", DnsUpstreams::Builtin, false).unwrap();
         let config = meow_config::load_config_from_str(&stripped).await.unwrap();
         assert!(config.general.connection_notes);
     }
 
     #[tokio::test]
-    async fn the_vpn_carries_ipv6_unless_the_profile_turns_it_off() {
-        for (profile, want) in [("ipv6: false\n", false), ("ipv6: true\n", true), ("", true)] {
-            let yaml = format!("{profile}rules: [MATCH,DIRECT]\n");
-            let stripped = strip_and_inject(&yaml, DnsUpstreams::Builtin).unwrap();
+    async fn the_settings_switch_overwrites_the_profile_ipv6() {
+        for (profile, enabled, want) in [
+            ("ipv6: true\n", false, false),
+            ("ipv6: false\n", true, true),
+            ("", false, false),
+            ("ipv6: yes-please\n", true, true),
+        ] {
+            let yaml = format!("{profile}rules: ['MATCH,DIRECT']\n");
+            let stripped = strip_and_inject(&yaml, DnsUpstreams::Builtin, enabled).unwrap();
             let config = meow_config::load_config_from_str(&stripped).await.unwrap();
-            assert_eq!(tun_ipv6(config.raw.ipv6), want, "{profile:?}");
+            assert_eq!(
+                tun_ipv6(config.raw.ipv6),
+                want,
+                "{profile:?} enabled={enabled}"
+            );
         }
     }
 
     #[tokio::test]
     async fn a_profile_whose_dns_loads_runs_on_it() {
         let calls = AtomicUsize::new(0);
-        let loaded = load_with_dns_fallback(PROFILE, |stripped| {
+        let loaded = load_with_dns_fallback(PROFILE, false, |stripped| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(stripped) }
         })
@@ -496,7 +524,7 @@ rules:
     #[tokio::test]
     async fn profile_dns_that_cannot_be_set_up_falls_back_to_builtin() {
         let calls = AtomicUsize::new(0);
-        let loaded = load_with_dns_fallback(PROFILE, |stripped| {
+        let loaded = load_with_dns_fallback(PROFILE, false, |stripped| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
                 if stripped.contains("dns.alidns.com") {
@@ -520,7 +548,7 @@ rules:
     #[tokio::test]
     async fn a_profile_that_fails_either_way_reports_its_own_error() {
         let calls = AtomicUsize::new(0);
-        let loaded: Result<Loaded<()>> = load_with_dns_fallback(PROFILE, |s| {
+        let loaded: Result<Loaded<()>> = load_with_dns_fallback(PROFILE, false, |s| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
                 if s.contains("dns.alidns.com") {
@@ -537,11 +565,12 @@ rules:
     #[tokio::test]
     async fn a_profile_without_dns_loads_once() {
         let calls = AtomicUsize::new(0);
-        let loaded: Result<Loaded<()>> = load_with_dns_fallback("rules: [MATCH,DIRECT]\n", |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            async { anyhow::bail!("bad proxies") }
-        })
-        .await;
+        let loaded: Result<Loaded<()>> =
+            load_with_dns_fallback("rules: ['MATCH,DIRECT']\n", false, |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { anyhow::bail!("bad proxies") }
+            })
+            .await;
         assert_eq!(loaded.unwrap_err().to_string(), "bad proxies");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }

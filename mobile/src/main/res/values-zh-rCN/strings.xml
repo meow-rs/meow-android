@@ -222,6 +222,8 @@
     <string name="settings_show_exit_ip_desc">在首页通过 ip.sb、ipwho.is 或 ipinfo.io 查询公网 IP</string>
     <string name="settings_start_on_boot">开机自启动</string>
     <string name="settings_start_on_boot_desc">开机后自动连接 VPN。部分手机还需要在系统设置里允许 Meow 自启动。</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">通过 VPN 转发 IPv6。默认关闭，重新连接后生效。</string>
     <string name="boot_connect_title">开机未能自动连接</string>
     <string name="boot_connect_text">点按以连接</string>
     <string name="settings_privacy_policy">隐私政策</string>

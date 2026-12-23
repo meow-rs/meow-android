@@ -155,11 +155,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             .addAddress(PRIVATE_VLAN4_CLIENT, 30)
             .addDnsServer(PRIVATE_VLAN4_ROUTER)
             .addRoute("0.0.0.0", 0)
-        // `ipv6: false` keeps IPv6 off the VPN, as mihomo drops its TUN's IPv6
-        // address. With no IPv6 address or route, Android blocks the family
-        // for the apps the VPN covers, so they fall back to IPv4 at once
-        // instead of reaching DIRECT over IPv6 with an address from their own
-        // DNS.
+        // Settings' IPv6 switch, written into `ipv6:` before the engine
+        // loaded. Off (the default) leaves the TUN without an IPv6 address
+        // or `::/0`, so Android blocks the family for the apps the VPN
+        // covers and they fall back to IPv4 instead of reaching DIRECT over
+        // IPv6 with an address from their own DNS.
         if (data.meowInstance!!.tunIpv6()) {
             builder.addAddress(PRIVATE_VLAN6_CLIENT, 126)
                 .addRoute("::", 0)
