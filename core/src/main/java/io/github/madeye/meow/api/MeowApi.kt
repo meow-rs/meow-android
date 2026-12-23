@@ -594,7 +594,7 @@ private class StreamClosed(code: Int, reason: String) :
 
 /** Keep cancellation attached to the call until the response is consumed. */
 internal suspend fun Call.awaitBody(read: (Response) -> String): String = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
+    cont.invokeOnCancellation { runCatching { cancel() } }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
             val body = try {
@@ -603,13 +603,13 @@ internal suspend fun Call.awaitBody(read: (Response) -> String): String = suspen
                     read(it)
                 }
             } catch (e: Exception) {
-                cont.resumeWithException(e)
+                if (cont.isActive) cont.resumeWithException(e)
                 return
             }
-            cont.resume(body)
+            if (cont.isActive) cont.resume(body)
         }
         override fun onFailure(call: Call, e: IOException) {
-            if (!cont.isCancelled) cont.resumeWithException(e)
+            if (cont.isActive) cont.resumeWithException(e)
         }
     })
 }
