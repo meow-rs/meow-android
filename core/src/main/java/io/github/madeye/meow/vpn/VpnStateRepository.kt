@@ -8,6 +8,7 @@ import io.github.madeye.meow.aidl.TrafficStats
 import io.github.madeye.meow.bg.BaseService
 import io.github.madeye.meow.net.ProxyProbeTransport
 import io.github.madeye.meow.utils.Action
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -40,8 +42,17 @@ class VpnStateRepository(
      */
     private val recordDispatcher = Dispatchers.IO.limitedParallelism(1)
 
+    private val connectedSession = AtomicBoolean(false)
+
     private val _state = MutableStateFlow(BaseService.State.Idle)
     val state: StateFlow<BaseService.State> = _state.asStateFlow()
+
+    /**
+     * Bumped once per transition into [BaseService.State.Connected] so collectors
+     * observe restarts even if intermediate states are conflated by [state].
+     */
+    private val _sessionGeneration = MutableStateFlow(0L)
+    val sessionGeneration: StateFlow<Long> = _sessionGeneration.asStateFlow()
 
     private val _traffic = MutableStateFlow(TrafficStats())
     val traffic: StateFlow<TrafficStats> = _traffic.asStateFlow()
@@ -62,7 +73,15 @@ class VpnStateRepository(
      * the app is backgrounded, in which case the last state we saw is stale.
      */
     fun refresh() {
-        _state.value = connection.serviceState
+        val current = connection.serviceState
+        _state.value = current
+        if (current == BaseService.State.Connected) {
+            if (connectedSession.compareAndSet(false, true)) {
+                _sessionGeneration.update { it + 1 }
+            }
+        } else {
+            connectedSession.set(false)
+        }
     }
 
     fun requestStop(context: Context) {
@@ -72,7 +91,14 @@ class VpnStateRepository(
     override fun stateChanged(state: BaseService.State, profileName: String, msg: String?) {
         _state.value = state
         if (profileName.isNotEmpty()) _profileName.value = profileName
-        if (state == BaseService.State.Connected) recorder.reset()
+        if (state == BaseService.State.Connected) {
+            if (connectedSession.compareAndSet(false, true)) {
+                _sessionGeneration.update { it + 1 }
+            }
+            recorder.reset()
+        } else {
+            connectedSession.set(false)
+        }
         if (!msg.isNullOrEmpty()) _messages.tryEmit(msg)
     }
 

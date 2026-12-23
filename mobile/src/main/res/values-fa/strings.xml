@@ -57,6 +57,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">گروه‌های پروکسی</string>
     <string name="proxy_no_groups">هیچ گروه پروکسی‌ای پیدا نشد.</string>
+    <string name="proxy_groups_refresh_failed">بارگیری گروه‌های پراکسی ممکن نبود.</string>
+    <string name="proxy_groups_refresh_stale">به‌روزرسانی ناموفق بود. آخرین گروه‌های پراکسی نمایش داده می‌شوند.</string>
     <string name="proxy_no_subscription_hint">هیچ اشتراکی انتخاب نشده است.\nاز زبانهٔ خانه یکی اضافه کنید.</string>
     <string name="proxy_groups_disconnected">برای بارگیری گروه‌های پروکسی، VPN را از زبانهٔ خانه وصل کنید.</string>
     <string name="proxy_groups_connecting">در حال اتصال — گروه‌ها پس از راه‌اندازی هسته نمایش داده می‌شوند.</string>

@@ -54,6 +54,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">ပရောက်စီအုပ်စုများ</string>
     <string name="proxy_no_groups">ပရောက်စီအုပ်စု မတွေ့ပါ။</string>
+    <string name="proxy_groups_refresh_failed">ပရောက်စီအုပ်စုများကို ဖွင့်မရပါ။</string>
+    <string name="proxy_groups_refresh_stale">ပြန်လည်ရယူမရပါ။ နောက်ဆုံးသိထားသော ပရောက်စီအုပ်စုများကို ပြနေသည်။</string>
     <string name="proxy_no_subscription_hint">စာရင်းသွင်းမှု ရွေးမထားပါ။\nပင်မ တဘ်တွင် ထည့်ပါ။</string>
     <string name="proxy_groups_disconnected">ပရောက်စီအုပ်စုများ ကြည့်ရန် ပင်မ တဘ်တွင် VPN ချိတ်ဆက်ပါ။</string>
     <string name="proxy_groups_connecting">ချိတ်ဆက်နေသည် — အင်ဂျင် စတင်ပြီးနောက် အုပ်စုများ ပေါ်လာမည်။</string>
