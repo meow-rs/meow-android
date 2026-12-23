@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PerAppUiStateTest {
+    private val store = InstalledApp("com.android.vending", "Google Play Store", isSystem = true, hasLauncher = true)
+    private val services = InstalledApp("com.google.android.gms", "Google Play services", isSystem = true)
+    private val browser = InstalledApp("com.example.browser", "Browser", isSystem = false)
+    private val systemState = PerAppUiState(apps = listOf(store, services, browser))
 
     private val apps = listOf(
         InstalledApp("com.example.alpha", "Alpha", isSystem = false),
@@ -12,6 +16,31 @@ class PerAppUiStateTest {
         InstalledApp("com.example.gamma", "Gamma", isSystem = false),
         InstalledApp("com.example.delta", "Delta", isSystem = false),
     )
+
+    @Test
+    fun launcherSystemAppsRemainVisibleByDefault() {
+        assertEquals(listOf(store, browser), systemState.visibleApps)
+        assertEquals(listOf(store, services, browser), systemState.copy(showSystemApps = true).visibleApps)
+    }
+
+    @Test
+    fun searchCanFindHiddenSystemPackagesByLabelAndPackage() {
+        assertEquals(listOf(services), systemState.copy(query = "  play services ").visibleApps)
+        assertEquals(listOf(services), systemState.copy(query = "com.google.android.gms").visibleApps)
+        assertEquals(listOf(store, browser), systemState.copy(query = "  ").visibleApps)
+    }
+
+    @Test
+    fun selectedSystemPackagesStayVisibleWithoutBroadeningOtherRows() {
+        assertEquals(
+            listOf(services, store, browser),
+            systemState.copy(selected = setOf(services.packageName)).visibleApps,
+        )
+        assertEquals(
+            listOf(browser),
+            systemState.copy(selected = setOf(services.packageName), query = "browser").visibleApps,
+        )
+    }
 
     @Test
     fun `selected apps are sorted first while preserving alphabetical order`() {

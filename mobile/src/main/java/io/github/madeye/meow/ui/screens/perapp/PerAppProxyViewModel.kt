@@ -34,18 +34,23 @@ data class PerAppUiState(
 ) {
     /** Filtering and ordering happen here so the list and the list-scoped bulk actions share one scope. */
     val visibleApps: List<InstalledApp>
-        get() = apps
-            .filter { app ->
-                (showSystemApps || !app.isSystem || app.packageName in selected) &&
-                    (
-                        query.isBlank() ||
-                            app.label.contains(query, ignoreCase = true) ||
-                            app.packageName.contains(query, ignoreCase = true)
-                        )
-            }
-            // Selected apps float to the top; the sort is stable so each group
-            // keeps the repository's alphabetical order.
-            .sortedBy { app -> if (app.packageName in selected) 0 else 1 }
+        get() {
+            val search = query.trim()
+            return apps
+                .filter { app ->
+                    if (search.isNotEmpty()) {
+                        // An explicit search may find a system package even if the
+                        // user keeps the unfiltered list focused on ordinary apps.
+                        app.label.contains(search, ignoreCase = true) ||
+                            app.packageName.contains(search, ignoreCase = true)
+                    } else {
+                        showSystemApps || !app.isSystem || app.hasLauncher || app.packageName in selected
+                    }
+                }
+                // Selected apps float to the top; the sort is stable so each group
+                // keeps the repository's alphabetical order.
+                .sortedBy { app -> if (app.packageName in selected) 0 else 1 }
+        }
 }
 
 class PerAppProxyViewModel(
