@@ -11,7 +11,6 @@ import io.github.madeye.meow.Core
 import io.github.madeye.meow.preference.DataStore
 import io.github.madeye.meow.preference.PerAppConfigStore
 import io.github.madeye.meow.repo.PerAppMode
-import kotlinx.coroutines.CoroutineScope
 import org.json.JSONArray
 import timber.log.Timber
 import java.io.File
@@ -82,15 +81,22 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override fun onRevoke() = stopRunner()
 
-    override fun killProcesses(scope: CoroutineScope) {
-        underlying?.stop()
-        underlying = null
-        networkChanges?.stop()
-        networkChanges = null
-        super.killProcesses(scope)
-        active = false
-        conn?.close()
-        conn = null
+    override suspend fun killProcesses() {
+        val instance = data.meowInstance
+        data.meowInstance = null
+        try {
+            underlying?.stop()
+            underlying = null
+            networkChanges?.stop()
+            networkChanges = null
+        } finally {
+            stopAndCloseTun(stop = { instance?.stop() }, close = {
+                active = false
+                val tun = conn
+                conn = null
+                tun?.close()
+            })
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
@@ -243,6 +249,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override fun onDestroy() {
+        data.session.retire()
+        stopRunner()
+        // Android will discard the service's receivers before a slow join
+        // resumes. Unregister now and leave the session claim in place.
+        data.unregisterCloseReceiver()
+        data.dismissNotification()
         super.onDestroy()
         data.binder.close()
     }
