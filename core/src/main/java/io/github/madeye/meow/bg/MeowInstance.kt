@@ -186,10 +186,13 @@ class MeowInstance(val profile: ClashProfile) {
     }
 
     fun stop() {
-        networks?.stop()
-        networks = null
-        meter = null
-        MeowCore.nativeStopEngine()
+        try {
+            networks?.stop()
+        } finally {
+            networks = null
+            meter = null
+            MeowCore.nativeStopEngine()
+        }
         Timber.d("MeowInstance: engine stopped")
     }
 
