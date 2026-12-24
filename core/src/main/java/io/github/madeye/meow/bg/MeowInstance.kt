@@ -34,8 +34,9 @@ class MeowInstance(val profile: ClashProfile) {
         /// calls. Needed before [MeowCore.nativeValidateConfig] so config
         /// validation (YAML editor, config import) can load the GeoIP DB even
         /// when the VPN has never been started this process.
-        fun prepareEngineHome(context: Context): File {
-            val dir = homeDir(context)
+        @Synchronized
+        fun prepareEngineHome(context: Context, dir: File = homeDir(context)): File {
+            check(dir.isDirectory) { "Engine home unavailable" }
             copyGeoxAssets(context, dir)
             MeowCore.nativeSetHomeDir(dir.absolutePath)
             return dir
@@ -52,16 +53,29 @@ class MeowInstance(val profile: ClashProfile) {
                 "GeoLite2-ASN.mmdb" to "GeoLite2-ASN.mmdb",
             )
             for ((assetName, targetName) in files) {
-                val target = File(configDir, targetName)
-                if (target.exists() && target.length() > 0) continue
-                try {
+                seedGeox(File(configDir, targetName)) { file ->
                     context.assets.open("geox/$assetName").use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                        file.outputStream().use { output -> input.copyTo(output) }
                     }
-                    Timber.d("MeowInstance: seeded $targetName from assets (${target.length()} bytes)")
-                } catch (e: Exception) {
-                    Timber.w(e, "MeowInstance: failed to seed $targetName from assets")
                 }
+            }
+        }
+
+        internal fun seedGeox(target: File, copy: (File) -> Unit) {
+            if (target.length() > 0) return
+            try {
+                // The UI and :vpn have separate locks. Publish only a closed,
+                // complete file, even if both processes seed the same asset.
+                val temp = File.createTempFile(target.name, ".tmp", target.parentFile)
+                try {
+                    copy(temp)
+                    check(temp.length() > 0 && temp.renameTo(target)) { "Cannot publish $target" }
+                } finally {
+                    temp.delete()
+                }
+                Timber.d("MeowInstance: seeded $target from assets (${target.length()} bytes)")
+            } catch (e: Exception) {
+                Timber.w(e, "MeowInstance: failed to seed $target from assets")
             }
         }
     }
@@ -84,9 +98,7 @@ class MeowInstance(val profile: ClashProfile) {
         // pre-VPN fetch in meow-config goes via raw github.com which is
         // unreliable on censored / metered links. APK assets are populated
         // at build time by the `:core:downloadGeoxAssets` Gradle task.
-        copyGeoxAssets(context, configDir)
-        // Note: nativeSetHomeDir is also called below; prepareEngineHome and
-        // this start() path share copyGeoxAssets via the companion object.
+        prepareEngineHome(context, configDir)
 
         val configFile = File(configDir, "config.yaml")
         // Only strip the app-managed `subscriptions:` block. Listener ports
@@ -95,7 +107,6 @@ class MeowInstance(val profile: ClashProfile) {
         val yaml = profile.yamlContent
             .replace(Regex("(?m)^subscriptions:.*?(?=^[a-z]|\\Z)", RegexOption.DOT_MATCHES_ALL), "")
         configFile.writeText(yaml)
-        MeowCore.nativeSetHomeDir(configDir.absolutePath)
         // The Home route-mode pick overrides the profile's `mode:`; empty
         // means the user never picked one.
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
