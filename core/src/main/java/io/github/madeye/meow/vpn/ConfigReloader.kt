@@ -3,7 +3,6 @@ package io.github.madeye.meow.vpn
 import android.content.Intent
 import io.github.madeye.meow.Core
 import io.github.madeye.meow.bg.ActiveConfig
-import io.github.madeye.meow.bg.MeowInstance
 import io.github.madeye.meow.bg.ReloadPolicy
 import io.github.madeye.meow.database.PrivateDatabase
 import io.github.madeye.meow.repo.ConfigValidator
@@ -20,7 +19,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
@@ -180,13 +178,7 @@ class ConfigReloader(
         val default: ConfigReloader by lazy {
             ConfigReloader(
                 selected = { ActiveConfig.of(PrivateDatabase.profileDao.getSelected()) },
-                validate = { yaml ->
-                    // Only MainActivity prepares the engine home. A background
-                    // refresh can run without it, and GeoIP rules would then
-                    // fail validation. Idempotent.
-                    withContext(Dispatchers.IO) { MeowInstance.prepareEngineHome(Core.app) }
-                    ConfigValidator().validate(yaml)
-                },
+                validate = ConfigValidator()::validate,
                 sendReload = {
                     // The receiver lives in :vpn and is RECEIVER_NOT_EXPORTED,
                     // which still hears its own app's other processes; the
