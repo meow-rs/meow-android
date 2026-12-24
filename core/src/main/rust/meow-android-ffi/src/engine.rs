@@ -309,6 +309,19 @@ pub async fn load_stripped_config(
     }
 }
 
+/// Validate with the same provider directory used when the profile starts.
+/// The config text stays in memory; do not overwrite the running profile.
+pub async fn validate_config(original: &str, home: &Path) -> Result<Loaded<Config>> {
+    load_with_dns_fallback(original, false, |stripped| {
+        let home = home.to_path_buf();
+        Box::pin(async move {
+            let raw = meow_config::parse_raw_yaml(&stripped)?;
+            meow_config::build_config(raw, Some(&home)).await
+        })
+    })
+    .await
+}
+
 /// The file [`load_stripped_config`] hands to `load_config`. A rebuild
 /// passes it on too: it picks the provider cache dir, and with it the
 /// fake-IP store file.
@@ -573,5 +586,38 @@ rules:
             .await;
         assert_eq!(loaded.unwrap_err().to_string(), "bad proxies");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn import_validation_uses_engine_home_for_relative_rule_providers() {
+        let home = std::env::temp_dir().join(format!("meow-import-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("rules")).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(home.clone());
+        std::fs::write(
+            home.join("rules/local.yaml"),
+            "payload:\n  - DOMAIN,example.test\n",
+        )
+        .unwrap();
+        std::fs::write(home.join("config.yaml"), "existing active profile").unwrap();
+        let yaml = "dns:\n  nameserver: [rcode://refused]\nrule-providers:\n  local:\n    type: file\n    behavior: classical\n    path: ./rules/local.yaml\nrules: ['RULE-SET,local,DIRECT']\n";
+        let loaded = validate_config(yaml, &home).await.unwrap();
+        assert_eq!(loaded.config.rule_providers["local"].rule_count(), 1);
+        let malformed = yaml.replace("RULE-SET,local,DIRECT", "RULE-SET,missing,DIRECT");
+        assert!(validate_config(&malformed, &home).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(home.join("config.yaml")).unwrap(),
+            "existing active profile"
+        );
     }
 }
