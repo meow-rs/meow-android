@@ -15,6 +15,9 @@ object MeowCore {
      * [builtinDns] drops the profile's DNS upstreams for the built-in pool;
      * [nativeSetBuiltinDns] flips it on the running engine.
      * [ipv6] overwrites the profile's `ipv6:`. Settings' switch, default off.
+     * [captivePortalBypass] enables built-in plus [captivePortalRules] public
+     * Wi-Fi captive-portal exemptions (Fake-IP bypass, `system` DHCP DNS,
+     * `DIRECT` routing). Settings' switch, default on.
      */
     external fun nativeStartEngine(
         addr: String,
@@ -22,6 +25,8 @@ object MeowCore {
         mode: String,
         builtinDns: Boolean,
         ipv6: Boolean,
+        captivePortalBypass: Boolean,
+        captivePortalRules: Array<String>,
     ): Int
 
     /**
@@ -142,4 +147,13 @@ object MeowCore {
      * Returns at once; nothing happens while no engine runs.
      */
     external fun nativeResetOutbound(network: String)
+
+    /**
+     * Publishes the active physical (non-VPN) network's DNS servers (IP
+     * literals from Android's `LinkProperties.dnsServers`) to meow-dns's
+     * `system` upstream resolver, and evicts cached answers when the list
+     * changes across networks. Pass an empty array when no physical network
+     * is up.
+     */
+    external fun nativeSetSystemDns(servers: Array<String>)
 }

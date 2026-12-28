@@ -474,15 +474,53 @@ async fn dispatch_tcp(stream: lwip::TcpStream, src_addr: SocketAddr, dst_addr: S
         dst_port: dst_addr.port(),
         ..Default::default()
     };
+    let inner = tunnel.inner().clone();
+    if let Some(policy) = engine::active_captive_portal() {
+        apply_captive_portal_bypass(
+            &mut metadata,
+            dst_addr.ip(),
+            &inner.resolver(),
+            *inner.mode.read(),
+            &policy,
+        );
+    }
     apply_owner(
         &mut metadata,
         owner::lookup(owner::IPPROTO_TCP, src_addr, dst_addr).await,
     );
 
     let proxy_conn: Box<dyn ProxyConn> = Box::new(NetstackConn(stream));
-    let inner = tunnel.inner().clone();
     meow_tunnel::tcp::handle_tcp(&inner, proxy_conn, metadata).await;
     tracing::debug!("tun2socks: flow done {} -> {}", src_addr, dst_addr);
+}
+
+/// Ensures captive-portal flows resolve back to their hostname when `fake-ip-filter`
+/// returned a real IP (including on newer meow-rs versions that scope snooping to
+/// `ConnType::Tun`) and force `DIRECT` even under `Global` mode so pre-auth
+/// Wi-Fi portals do not deadlock behind an unreachable proxy.
+fn apply_captive_portal_bypass(
+    metadata: &mut Metadata,
+    dst_ip: std::net::IpAddr,
+    resolver: &meow_dns::Resolver,
+    mode: meow_common::TunnelMode,
+    policy: &engine::CaptivePortalPolicy,
+) {
+    if !policy.is_enabled() {
+        return;
+    }
+    let Some(host) = resolver.reverse_lookup(dst_ip) else {
+        return;
+    };
+    if !policy.matches_host(&host) {
+        return;
+    }
+    if !resolver.in_fake_ip_range(dst_ip) && metadata.host.is_empty() {
+        metadata.host = host;
+        metadata.dns_mode = meow_common::DnsMode::Mapping;
+    }
+    if mode == meow_common::TunnelMode::Global {
+        metadata.set_special_route(Some("DIRECT"), None);
+    }
 }
 
 /// Tag a flow with the app that opened it (see [`owner`]): the uid feeds
@@ -663,6 +701,16 @@ async fn dispatch_udp(
         dst_port: dst.port(),
         ..Default::default()
     };
+
+    if let Some(policy) = engine::active_captive_portal() {
+        apply_captive_portal_bypass(
+            &mut metadata,
+            dst.ip(),
+            &inner.resolver(),
+            *inner.mode.read(),
+            &policy,
+        );
+    }
 
     // Derive the NAT key exactly as `handle_udp` does, so the session it
     // creates is the one found below. An unmapped fake-IP is dropped (#618),
@@ -1804,5 +1852,97 @@ mod tests {
         apply_owner(&mut untouched, None);
         assert_eq!(untouched.uid, None);
         assert!(untouched.process.is_empty());
+    }
+
+    #[tokio::test]
+    async fn captive_portal_bypass_maps_real_ips_and_overrides_global_mode() {
+        let policy =
+            crate::engine::CaptivePortalPolicy::new(true, &["+.custom-hotel.cn".to_string()]);
+        let stripped = crate::engine::strip_and_inject_with_policy(
+            "mode: rule\nrules:\n  - MATCH,DIRECT\n",
+            crate::engine::DnsUpstreams::Builtin,
+            false,
+            &policy,
+        )
+        .unwrap();
+        let config = meow_config::load_config_from_str(&stripped).await.unwrap();
+        let resolver = &config.dns.resolver;
+
+        let portal_ip: std::net::IpAddr = "10.88.1.1".parse().unwrap();
+        resolver.preload_cache("wiportal.wiwide.com", &[portal_ip], Duration::from_secs(60));
+        let custom_ip: std::net::IpAddr = "10.88.1.2".parse().unwrap();
+        resolver.preload_cache(
+            "auth.custom-hotel.cn",
+            &[custom_ip],
+            Duration::from_secs(60),
+        );
+        let other_ip: std::net::IpAddr = "203.0.113.5".parse().unwrap();
+        resolver.preload_cache("example.com", &[other_ip], Duration::from_secs(60));
+
+        // Rule mode: restores hostname in Mapping mode without setting special_proxy.
+        let mut rule_md = Metadata {
+            dst_ip: Some(portal_ip),
+            dst_port: 80,
+            ..Default::default()
+        };
+        apply_captive_portal_bypass(
+            &mut rule_md,
+            portal_ip,
+            resolver,
+            meow_common::TunnelMode::Rule,
+            &policy,
+        );
+        assert_eq!(rule_md.host, "wiportal.wiwide.com");
+        assert_eq!(rule_md.dns_mode, meow_common::DnsMode::Mapping);
+        assert!(rule_md.special_proxy().is_empty());
+
+        // Global mode: custom rules also force DIRECT so portal auth works under Global mode.
+        let mut global_md = Metadata {
+            dst_ip: Some(custom_ip),
+            dst_port: 80,
+            ..Default::default()
+        };
+        apply_captive_portal_bypass(
+            &mut global_md,
+            custom_ip,
+            resolver,
+            meow_common::TunnelMode::Global,
+            &policy,
+        );
+        assert_eq!(global_md.host, "auth.custom-hotel.cn");
+        assert_eq!(global_md.dns_mode, meow_common::DnsMode::Mapping);
+        assert_eq!(global_md.special_proxy(), "DIRECT");
+
+        // Disabled policy leaves even built-in captive-portal flows untouched.
+        let mut disabled_md = Metadata {
+            dst_ip: Some(portal_ip),
+            dst_port: 80,
+            ..Default::default()
+        };
+        apply_captive_portal_bypass(
+            &mut disabled_md,
+            portal_ip,
+            resolver,
+            meow_common::TunnelMode::Global,
+            &crate::engine::CaptivePortalPolicy::disabled(),
+        );
+        assert!(disabled_md.host.is_empty());
+        assert!(disabled_md.special_proxy().is_empty());
+
+        // Non-portal hosts are left completely untouched.
+        let mut other_md = Metadata {
+            dst_ip: Some(other_ip),
+            dst_port: 443,
+            ..Default::default()
+        };
+        apply_captive_portal_bypass(
+            &mut other_md,
+            other_ip,
+            resolver,
+            meow_common::TunnelMode::Global,
+            &policy,
+        );
+        assert!(other_md.host.is_empty());
+        assert!(other_md.special_proxy().is_empty());
     }
 }
