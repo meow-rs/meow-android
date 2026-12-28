@@ -17,6 +17,7 @@ import io.github.madeye.meow.net.IpGeoLookup
 import io.github.madeye.meow.net.ProxyProber
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsPreference
+import io.github.madeye.meow.preference.CaptivePortalPreference
 import io.github.madeye.meow.preference.ExitIpPreference
 import io.github.madeye.meow.preference.Ipv6Preference
 import io.github.madeye.meow.preference.RouteModeStore
@@ -101,6 +102,8 @@ object AppGraph {
     val builtinDns: BuiltinDnsPreference by lazy {
         BuiltinDnsPreference(scope) { vpn.applyBuiltinDns(it) }
     }
+    /** Settings' captive-portal bypass switch and custom rules. The next VPN connect reads the file. */
+    val captivePortal: CaptivePortalPreference by lazy { CaptivePortalPreference() }
     /** Settings' IPv6 switch. The next VPN connect reads the file. */
     val ipv6: Ipv6Preference by lazy { Ipv6Preference() }
     val exitIpLookup: ExitIpLookup by lazy { ExitIpLookup() }
@@ -208,6 +211,7 @@ object AppGraph {
                     appVersions,
                     showExitIp,
                     builtinDns,
+                    captivePortal,
                     ipv6,
                     themeMode,
                     startOnBoot,

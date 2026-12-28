@@ -23,13 +23,14 @@ mod outbound;
 mod owner;
 mod probe;
 mod protect;
+mod system_dns;
 #[cfg(test)]
 mod test_support;
 mod traffic;
 mod tun2socks;
 
 use dashmap::DashMap;
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use meow_api::log_stream::{LogBroadcastLayer, LogMessage};
@@ -99,6 +100,8 @@ pub(crate) static HOME_DIR: Mutex<Option<String>> = Mutex::new(None);
 // Overwritten on every engine start (and cleared on stop) so tun2socks' DNS
 // intercept always queries the current session's resolver, not the first one.
 pub(crate) static DNS_RESOLVER: RwLock<Option<Arc<meow_dns::Resolver>>> = RwLock::new(None);
+pub(crate) static CAPTIVE_PORTAL: RwLock<Option<Arc<engine::CaptivePortalPolicy>>> =
+    RwLock::new(None);
 
 // ---------------------------------------------------------------------------
 // Thread-local error message
@@ -208,12 +211,31 @@ fn drain_log_buffer() -> Vec<String> {
 // Engine lifecycle
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 fn start_engine(
     external_controller: Option<String>,
     secret: Option<String>,
     mode: Option<TunnelMode>,
     dns: engine::DnsUpstreams,
     ipv6: bool,
+) -> i32 {
+    start_engine_with_captive_portal(
+        external_controller,
+        secret,
+        mode,
+        dns,
+        ipv6,
+        engine::CaptivePortalPolicy::default(),
+    )
+}
+
+fn start_engine_with_captive_portal(
+    external_controller: Option<String>,
+    secret: Option<String>,
+    mode: Option<TunnelMode>,
+    dns: engine::DnsUpstreams,
+    ipv6: bool,
+    captive_portal: engine::CaptivePortalPolicy,
 ) -> i32 {
     logging::bridge_log("start_engine: acquiring ENGINE lock");
     let mut engine = ENGINE.lock();
@@ -223,9 +245,17 @@ fn start_engine(
     }
 
     let rt = get_runtime();
-    match rt
-        .block_on(async { start_engine_async(external_controller, secret, mode, dns, ipv6).await })
-    {
+    match rt.block_on(async {
+        start_engine_async(
+            external_controller,
+            secret,
+            mode,
+            dns,
+            ipv6,
+            Arc::new(captive_portal),
+        )
+        .await
+    }) {
         Ok(state) => {
             logging::bridge_log("start_engine: engine started successfully");
             *engine = Some(state);
@@ -248,6 +278,7 @@ async fn start_engine_async(
     mode: Option<TunnelMode>,
     dns: engine::DnsUpstreams,
     ipv6: bool,
+    captive_portal: Arc<engine::CaptivePortalPolicy>,
 ) -> Result<EngineState, anyhow::Error> {
     install_tracing_subscriber();
 
@@ -281,7 +312,8 @@ async fn start_engine_async(
     let (loaded, loaded_from) = match config_path.as_deref() {
         Some(path) if std::path::Path::new(path).exists() => {
             logging::bridge_log(&format!(
-                "start_engine_async: loading config from {path}, DNS upstreams: {dns:?}, ipv6={ipv6}"
+                "start_engine_async: loading config from {path}, DNS upstreams: {dns:?}, ipv6={ipv6}, captive_portal={}",
+                captive_portal.is_enabled()
             ));
             // The logbook opens under the engine home (`XDG_CONFIG_HOME`,
             // set above) before the load, so the load's own events — a
@@ -292,7 +324,7 @@ async fn start_engine_async(
             meow_common::traffic_ledger::apply(ledger, ledger_options);
             let stripped_path = engine::sibling_stripped_path(path);
             (
-                engine::load_stripped_config(path, dns, ipv6).await?,
+                engine::load_stripped_config(path, dns, ipv6, &captive_portal).await?,
                 stripped_path.to_str().map(str::to_string),
             )
         }
@@ -300,8 +332,12 @@ async fn start_engine_async(
             logging::bridge_log("start_engine_async: using minimal config");
             meow_common::logbook::apply(true);
             meow_common::traffic_ledger::apply(true, Default::default());
-            let stripped =
-                engine::strip_and_inject(MINIMAL_CONFIG, engine::DnsUpstreams::Builtin, ipv6)?;
+            let stripped = engine::strip_and_inject_with_policy(
+                MINIMAL_CONFIG,
+                engine::DnsUpstreams::Builtin,
+                ipv6,
+                &captive_portal,
+            )?;
             let loaded = engine::Loaded {
                 config: meow_config::load_config_from_str(&stripped).await?,
                 profile_dns: None,
@@ -358,6 +394,7 @@ async fn start_engine_async(
     ));
 
     *DNS_RESOLVER.write() = Some(config.dns.resolver.clone());
+    *CAPTIVE_PORTAL.write() = Some(Arc::clone(&captive_portal));
 
     // Same startup order as meow-app's `run`: share the config's resolver
     // slot, install the provider dialer registry before the first
@@ -398,6 +435,7 @@ async fn start_engine_async(
         profile_dns,
         loaded_from,
         upstreams,
+        Arc::clone(&captive_portal),
         Arc::clone(&raw_config),
         Arc::clone(&rule_providers),
         Arc::clone(&dns_server),
@@ -547,6 +585,8 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
     mode: JString,
     builtin_dns: jboolean,
     ipv6: jboolean,
+    captive_portal_bypass: jboolean,
+    captive_portal_rules: JObjectArray,
 ) -> jint {
     let addr_str: String = env.get_string(&addr).map(|s| s.into()).unwrap_or_default();
     let secret_str: String = env
@@ -554,12 +594,16 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
         .map(|s| s.into())
         .unwrap_or_default();
     let mode_str: String = env.get_string(&mode).map(|s| s.into()).unwrap_or_default();
-    start_engine(
+    let custom_rules = system_dns::read_string_array(&mut env, &captive_portal_rules);
+    let captive_portal =
+        engine::CaptivePortalPolicy::new(captive_portal_bypass != JNI_FALSE, &custom_rules);
+    start_engine_with_captive_portal(
         Some(addr_str),
         Some(secret_str),
         parse_mode_override(&mode_str),
         dns_upstreams(builtin_dns),
         ipv6 != JNI_FALSE,
+        captive_portal,
     )
 }
 
@@ -625,6 +669,7 @@ fn stop_engine() {
     // Under the lock: a start or a DNS switch (`live_dns`) still running
     // would otherwise install its resolver after this.
     *DNS_RESOLVER.write() = None;
+    *CAPTIVE_PORTAL.write() = None;
     if let Some(state) = engine.take() {
         // What the connections carried since the last minute's flush, while
         // the tunnel still holds them.
