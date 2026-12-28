@@ -68,17 +68,40 @@ pub(crate) fn get_runtime() -> &'static tokio::runtime::Runtime {
         // Worker count left at the tokio default (one per CPU). Blocking
         // pool capped at 2 so background work (file I/O, redb writes, geoip
         // mmdb scans) can't explode RSS via tokio's default 512-thread cap.
-        // Per-thread stack stays at the tokio default (2 MB): capping it at
-        // 512 KB overflowed on the latency-probe call chain (url_test →
-        // adapter dial → DNS resolver → tracing → android_logger → logcat)
-        // and SIGSEGV'd the :vpn process. Stacks are demand-paged, so the
-        // real RSS cost is only the pages actually touched.
+        // Per-thread stack is 4 MB (virtual, demand-paged, so untouched pages
+        // cost zero RSS): capping it at 512 KB previously overflowed on the
+        // latency-probe call chain, and unoptimised debug builds of
+        // `meow_config`'s DNS policy builder (`build_nameserver_policy` ->
+        // `build_policy_resolvers`) overflowed Android's 1 MB Java threads.
         tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(4 * 1024 * 1024)
             .max_blocking_threads(2)
             .enable_all()
             .build()
             .expect("Failed to create tokio runtime")
     })
+}
+
+/// Runs `fut` on a Tokio worker thread instead of the calling thread, blocking
+/// until it completes.
+///
+/// Android's Java / Kotlin coroutine (`Dispatchers.Default`, `Dispatchers.IO`)
+/// and Binder threads have a 1 MB stack, which unoptimised debug builds of
+/// `meow_config` futures can overflow when polled directly via `block_on`.
+/// Spawning onto the runtime keeps the calling thread's stack frame to a
+/// single `JoinHandle` poll while giving the future a 4 MB worker stack.
+pub(crate) fn block_on_worker<F, T>(fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let rt = get_runtime();
+    let handle = rt.spawn(fut);
+    match rt.block_on(handle) {
+        Ok(value) => value,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(err) => panic!("worker task cancelled: {err}"),
+    }
 }
 
 pub(crate) struct EngineState {
@@ -244,18 +267,14 @@ fn start_engine_with_captive_portal(
         return -1;
     }
 
-    let rt = get_runtime();
-    match rt.block_on(async {
-        start_engine_async(
-            external_controller,
-            secret,
-            mode,
-            dns,
-            ipv6,
-            Arc::new(captive_portal),
-        )
-        .await
-    }) {
+    match block_on_worker(start_engine_async(
+        external_controller,
+        secret,
+        mode,
+        dns,
+        ipv6,
+        Arc::new(captive_portal),
+    )) {
         Ok(state) => {
             logging::bridge_log("start_engine: engine started successfully");
             *engine = Some(state);
@@ -758,13 +777,7 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeGetDownloa
     }
 }
 
-#[no_mangle]
-pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeValidateConfig(
-    mut env: JNIEnv,
-    _class: JClass,
-    yaml: JString,
-) -> jint {
-    let yaml_str: String = env.get_string(&yaml).map(|s| s.into()).unwrap_or_default();
+fn validate_config(yaml_str: String) -> Result<(), anyhow::Error> {
     // Validate what the engine will actually load: the started engine runs
     // the config through strip_and_inject (drops listener ports, sniffer,
     // external-controller, pins DNS to fake-IP, …) and falls back to the
@@ -772,14 +785,28 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeValidateCo
     // raw YAML rejects configs that would run fine — e.g. mihomo's
     // `external-controller: :9090` shorthand, stripped at start but fatal
     // to a raw parse.
-    // Boxed for the same reason as in `engine::load_stripped_config`.
-    // IPv6 defaults off here. A running session writes the settings switch
-    // into `ipv6:`; that bool does not change whether the YAML loads.
-    let load = crate::engine::load_with_dns_fallback(&yaml_str, false, |stripped| {
-        Box::pin(async move { meow_config::load_config_from_str(&stripped).await })
-    });
-    match get_runtime().block_on(load) {
-        Ok(_) => 0,
+    // Run on a Tokio worker thread (4 MB stack) and box the inner loader
+    // future so unoptimised debug builds never overflow Android's 1 MB Java
+    // thread stack. IPv6 defaults off here; that bool does not change
+    // whether the YAML loads.
+    block_on_worker(async move {
+        crate::engine::load_with_dns_fallback(&yaml_str, false, |stripped| {
+            Box::pin(async move { meow_config::load_config_from_str(&stripped).await })
+        })
+        .await
+        .map(|_| ())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeValidateConfig(
+    mut env: JNIEnv,
+    _class: JClass,
+    yaml: JString,
+) -> jint {
+    let yaml_str: String = env.get_string(&yaml).map(|s| s.into()).unwrap_or_default();
+    match validate_config(yaml_str) {
+        Ok(()) => 0,
         Err(e) => {
             set_error(format!("validate config: {}", e));
             -1
@@ -859,5 +886,53 @@ mod tests {
             include_str!("../Cargo.toml").contains(&pin),
             "{ENGINE_VERSION} is not what Cargo.toml pins",
         );
+    }
+
+    #[test]
+    fn engine_start_validate_and_dns_switch_succeed_from_a_1mb_stack_thread() {
+        let _serial = crate::test_support::SERIAL.lock();
+        let dir = std::env::temp_dir().join(format!("meow-1mb-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("meow");
+        std::fs::create_dir_all(&home).unwrap();
+        let yaml = "\
+dns:
+  nameserver:
+    - 1.1.1.1
+proxies: []
+rules:
+  - MATCH,DIRECT
+";
+        std::fs::write(home.join("config.yaml"), yaml).unwrap();
+        *crate::HOME_DIR.lock() = Some(home.to_str().unwrap().to_string());
+
+        // Mirrors Android's 1 MB Java / Kotlin coroutine / Binder thread stack.
+        let handle = std::thread::Builder::new()
+            .name("android-1mb-caller".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                super::validate_config(yaml.to_string()).expect("validate_config");
+                let rc = super::start_engine_with_captive_portal(
+                    None,
+                    None,
+                    None,
+                    crate::engine::DnsUpstreams::Builtin,
+                    false,
+                    crate::engine::CaptivePortalPolicy::default(),
+                );
+                let err = super::get_error();
+                assert_eq!(rc, 0, "start_engine failed: {err}");
+                crate::live_dns::switch(crate::engine::DnsUpstreams::Profile)
+                    .expect("live_dns::switch");
+                super::stop_engine();
+            })
+            .expect("spawn 1 MB caller thread");
+
+        let joined = handle.join();
+        super::stop_engine();
+        *crate::HOME_DIR.lock() = None;
+        meow_common::logbook::uninstall();
+        let _ = std::fs::remove_dir_all(&dir);
+        joined.expect("1 MB caller thread panicked");
     }
 }

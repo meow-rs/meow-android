@@ -128,7 +128,7 @@ impl LiveDns {
 /// on them or no engine runs: a start reads the switch itself. On an error
 /// the engine keeps the DNS it had.
 pub(crate) fn switch(upstreams: DnsUpstreams) -> Result<()> {
-    crate::get_runtime().block_on(async {
+    crate::block_on_worker(async move {
         let _lane = meow_api::routes::CONFIG_MUTATION.lock().await;
         let running = crate::ENGINE
             .lock()
