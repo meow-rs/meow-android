@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
@@ -84,6 +85,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private var active = false
     private var metered = false
     private var networkChanges: NetworkChangeRecorder? = null
+    /** Keeps the declared underlying network current, below API 29 only. */
+    private var underlying: UnderlyingNetwork<Network>? = null
 
     override fun onBind(intent: Intent) = when (intent.action) {
         SERVICE_INTERFACE -> super<BaseVpnService>.onBind(intent)
@@ -93,7 +96,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     override fun onRevoke() = stopRunner()
 
     override fun killProcesses(scope: CoroutineScope) {
-        data.meowInstance?.underlying?.observe(null)
+        underlying?.stop()
+        underlying = null
         networkChanges?.stop()
         networkChanges = null
         super.killProcesses(scope)
@@ -235,12 +239,17 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // offline until it restarted. Below API 29 nothing is followed, so
         // the declaration follows the default network instead, as
         // Clash Meta for Android does.
-        if (Build.VERSION.SDK_INT < 29) {
-            data.meowInstance!!.underlying.observe { network ->
-                setUnderlyingNetworks(network?.let { arrayOf(it) })
-                networkChanges.declare(network)
-                Timber.d("VpnService: setUnderlyingNetworks=$network")
+        underlying?.stop()
+        underlying = if (Build.VERSION.SDK_INT < 29) {
+            data.meowInstance!!.underlying.apply {
+                observe { network ->
+                    setUnderlyingNetworks(network?.let { arrayOf(it) })
+                    networkChanges.declare(network)
+                    Timber.d("VpnService: setUnderlyingNetworks=$network")
+                }
             }
+        } else {
+            null
         }
         data.meowInstance!!.startTun2Socks(this, conn.fd)
     }

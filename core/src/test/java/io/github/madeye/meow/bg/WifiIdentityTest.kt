@@ -91,7 +91,7 @@ class WifiIdentityTest {
         underlying.update("active")
         underlying.observe { events += it }
         underlying.update(null)
-        underlying.observe(null)
+        underlying.stop()
         underlying.update("later")
         assertEquals(listOf("active", null), events)
     }

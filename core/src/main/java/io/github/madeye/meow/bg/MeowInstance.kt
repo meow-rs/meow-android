@@ -240,8 +240,10 @@ internal class UnderlyingNetwork<T> {
         declare?.invoke(network)
     }
 
-    @Synchronized fun observe(listener: ((T?) -> Unit)?) {
+    @Synchronized fun observe(listener: (T?) -> Unit) {
         declare = listener
-        if (current != null) listener?.invoke(current)
+        if (current != null) listener(current)
     }
+
+    @Synchronized fun stop() { declare = null }
 }
