@@ -1,0 +1,5 @@
+- Public Wi-Fi captive-portal bypass with custom rules and system DNS sync.
+- Start on boot, IPv6 switch (off by default), and top traffic card on Home.
+- Browse proxy servers, edit local proxies, sort URL-test nodes by latency, and label dialer-proxy hops.
+- Per-app proxy: selected apps pinned on top, launcher system apps shown.
+- meow-rs v0.34.1 engine (TUIC v5, WireGuard, MASQUE, Tailscale, QUIC DNS) and TUN/API stability fixes.
