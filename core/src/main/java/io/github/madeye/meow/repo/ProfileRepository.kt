@@ -1,14 +1,18 @@
 package io.github.madeye.meow.repo
 
+import io.github.madeye.meow.Core
+import io.github.madeye.meow.bg.MeowInstance
 import io.github.madeye.meow.core.MeowCore
 import io.github.madeye.meow.database.ClashProfile
 import io.github.madeye.meow.database.PrivateDatabase
 import io.github.madeye.meow.database.storeFetched
 import io.github.madeye.meow.subscription.SubscriptionService
 import io.github.madeye.meow.vpn.ConfigReloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 /**
  * Profile and subscription CRUD for the UI.
@@ -119,15 +123,25 @@ class ProfileRepository(
  * Validates a Clash config through the Rust engine — the UI never parses YAML
  * itself, so the editor and the engine can never disagree.
  *
- * Safe to call in the UI process: it is a pure function over the passed text.
- * It does require `MeowInstance.prepareEngineHome` to have run, so GeoIP-backed
- * rules resolve.
+ * Prepare here even if the activity is warming up the same home. Background
+ * refreshes can also validate without ever launching the activity.
  */
-class ConfigValidator {
-    /** Returns null when the config is valid, or the engine's error message. */
-    suspend fun validate(yaml: String): String? = withContext(Dispatchers.IO) {
-        // The native call reports a status code; the message lives in a
-        // separate last-error slot.
+class ConfigValidator(
+    private val prepare: () -> Unit = { MeowInstance.prepareEngineHome(Core.app) },
+    private val validateNative: (String) -> String? = { yaml ->
         if (MeowCore.nativeValidateConfig(yaml) == 0) null else MeowCore.nativeGetLastError()
+    },
+) {
+    /** Null on success, otherwise a preparation or validation error. */
+    suspend fun validate(yaml: String): String? = withContext(Dispatchers.IO) {
+        try {
+            prepare()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "Failed to prepare the engine home")
+            return@withContext "Could not prepare the engine home"
+        }
+        validateNative(yaml)
     }
 }

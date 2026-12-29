@@ -842,16 +842,14 @@ fn validate_config(yaml_str: String) -> Result<(), anyhow::Error> {
     // raw YAML rejects configs that would run fine — e.g. mihomo's
     // `external-controller: :9090` shorthand, stripped at start but fatal
     // to a raw parse.
-    // Run on a Tokio worker thread (4 MB stack) and box the inner loader
-    // future so unoptimised debug builds never overflow Android's 1 MB Java
-    // thread stack. IPv6 defaults off here; that bool does not change
-    // whether the YAML loads.
+    let home = HOME_DIR
+        .lock()
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("engine home is not prepared"))?;
     block_on_worker(async move {
-        crate::engine::load_with_dns_fallback(&yaml_str, false, |stripped| {
-            Box::pin(async move { meow_config::load_config_from_str(&stripped).await })
-        })
-        .await
-        .map(|_| ())
+        crate::engine::validate_config(&yaml_str, std::path::Path::new(&home))
+            .await
+            .map(|_| ())
     })
 }
 
@@ -942,6 +940,18 @@ mod tests {
         assert!(
             include_str!("../Cargo.toml").contains(&pin),
             "{ENGINE_VERSION} is not what Cargo.toml pins",
+        );
+    }
+
+    #[test]
+    fn validation_requires_a_prepared_engine_home() {
+        let _serial = crate::test_support::SERIAL.lock();
+        let previous = super::HOME_DIR.lock().take();
+        let result = super::validate_config("rules: ['MATCH,DIRECT']".into());
+        *super::HOME_DIR.lock() = previous;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "engine home is not prepared"
         );
     }
 
