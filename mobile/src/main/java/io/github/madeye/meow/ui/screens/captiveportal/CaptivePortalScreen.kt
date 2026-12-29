@@ -1,14 +1,13 @@
 package io.github.madeye.meow.ui.screens.captiveportal
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,29 +20,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +55,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.madeye.meow.R
@@ -124,6 +124,7 @@ class CaptivePortalViewModel(
  * user-added custom rules, and the read-only list of built-in portal domains,
  * gateway IPs, and OEM connectivity checks.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptivePortalScreen(
     state: CaptivePortalUiState,
@@ -135,6 +136,7 @@ fun CaptivePortalScreen(
 ) {
     val colors = MaterialTheme.meow
     var selectedType by rememberSaveable { mutableStateOf(CaptivePortalRuleType.Domain) }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var errorRes by rememberSaveable { mutableStateOf<Int?>(null) }
 
@@ -152,6 +154,7 @@ fun CaptivePortalScreen(
                     CaptivePortalRuleType.Domain -> R.string.settings_captive_portal_invalid_domain
                     CaptivePortalRuleType.DomainSuffix -> R.string.settings_captive_portal_invalid_suffix
                     CaptivePortalRuleType.IpCidr -> R.string.settings_captive_portal_invalid_ip_cidr
+                    CaptivePortalRuleType.IpCidr6 -> R.string.settings_captive_portal_invalid_ip_cidr6
                 }
             }
         }
@@ -215,58 +218,84 @@ fun CaptivePortalScreen(
         Spacer(Modifier.height(8.dp))
         SectionHeader(stringResource(R.string.settings_captive_portal_custom_header))
         GlassCard(contentPadding = PaddingValues(16.dp)) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
+            ExposedDropdownMenuBox(
+                expanded = typeMenuExpanded,
+                onExpandedChange = { typeMenuExpanded = it },
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                CaptivePortalRuleType.entries.forEachIndexed { index, ruleType ->
-                    SegmentedButton(
-                        selected = selectedType == ruleType,
-                        onClick = {
-                            if (selectedType != ruleType) {
-                                selectedType = ruleType
-                                errorRes = null
-                            }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index,
-                            CaptivePortalRuleType.entries.size,
-                        ),
-                        // Pin active colors to primaryContainer so the selected
-                        // type reads as Meow's blue accent rather than M3's
-                        // default ginger secondary.
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .testTag("captive_portal_rule_type_${ruleType.name.lowercase()}"),
-                        icon = {},
-                    ) {
-                        Text(
-                            text = stringResource(
-                                when (ruleType) {
-                                    CaptivePortalRuleType.Domain ->
-                                        R.string.settings_captive_portal_type_domain
-                                    CaptivePortalRuleType.DomainSuffix ->
-                                        R.string.settings_captive_portal_type_suffix
-                                    CaptivePortalRuleType.IpCidr ->
-                                        R.string.settings_captive_portal_type_ip_cidr
-                                },
-                            ),
-                            maxLines = 1,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 10.sp,
-                                maxFontSize = LocalTextStyle.current.fontSize,
-                            ),
+                OutlinedTextField(
+                    value = selectedType.wireName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.settings_captive_portal_rule_type)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.merge(MeowTextStyles.monoDigits),
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeMenuExpanded) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, true)
+                        .testTag("captive_portal_rule_type_select"),
+                )
+                ExposedDropdownMenu(
+                    expanded = typeMenuExpanded,
+                    onDismissRequest = { typeMenuExpanded = false },
+                    shape = MaterialTheme.shapes.medium,
+                    containerColor = colors.panel,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    CaptivePortalRuleType.entries.forEach { option ->
+                        val selected = option == selectedType
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = option.wireName,
+                                    style = MaterialTheme.typography.bodyMedium.merge(MeowTextStyles.monoDigits),
+                                )
+                            },
+                            leadingIcon = {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    Spacer(Modifier.size(18.dp))
+                                }
+                            },
+                            trailingIcon = {
+                                Text(
+                                    text = stringResource(
+                                        when (option) {
+                                            CaptivePortalRuleType.Domain ->
+                                                R.string.settings_captive_portal_type_domain
+                                            CaptivePortalRuleType.DomainSuffix ->
+                                                R.string.settings_captive_portal_type_suffix
+                                            CaptivePortalRuleType.IpCidr ->
+                                                R.string.settings_captive_portal_type_ip_cidr
+                                            CaptivePortalRuleType.IpCidr6 ->
+                                                R.string.settings_captive_portal_type_ip_cidr6
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedText,
+                                )
+                            },
+                            onClick = {
+                                typeMenuExpanded = false
+                                if (selectedType != option) {
+                                    selectedType = option
+                                    errorRes = null
+                                }
+                            },
+                            modifier = Modifier.testTag("captive_portal_rule_type_${option.name.lowercase()}"),
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -288,6 +317,8 @@ fun CaptivePortalScreen(
                                         R.string.settings_captive_portal_placeholder_suffix
                                     CaptivePortalRuleType.IpCidr ->
                                         R.string.settings_captive_portal_placeholder_ip_cidr
+                                    CaptivePortalRuleType.IpCidr6 ->
+                                        R.string.settings_captive_portal_placeholder_ip_cidr6
                                 },
                             ),
                             maxLines = 1,
@@ -336,6 +367,8 @@ fun CaptivePortalScreen(
                             R.string.settings_captive_portal_hint_suffix
                         CaptivePortalRuleType.IpCidr ->
                             R.string.settings_captive_portal_hint_ip_cidr
+                        CaptivePortalRuleType.IpCidr6 ->
+                            R.string.settings_captive_portal_hint_ip_cidr6
                     },
                 ),
                 style = MaterialTheme.typography.bodySmall,

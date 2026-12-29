@@ -56,15 +56,18 @@ val BUILTIN_CAPTIVE_PORTAL_DOMAINS: List<String> = listOf(
 /**
  * User-selectable rule type in the captive-portal bypass editor.
  */
-enum class CaptivePortalRuleType {
+enum class CaptivePortalRuleType(val wireName: String) {
     /** Exact domain match (`DOMAIN`, e.g. `auth.wis.ruijie.com.cn`). */
-    Domain,
+    Domain("DOMAIN"),
 
     /** Domain and subdomain match (`DOMAIN-SUFFIX`, stored as `+.wiwide.com`). */
-    DomainSuffix,
+    DomainSuffix("DOMAIN-SUFFIX"),
 
-    /** IPv4 / IPv6 address or CIDR (`IP-CIDR` / `IP-CIDR6`, e.g. `1.2.3.4/32`). */
-    IpCidr,
+    /** IPv4 address or CIDR (`IP-CIDR`, e.g. `1.2.3.4/32`). */
+    IpCidr("IP-CIDR"),
+
+    /** IPv6 address or CIDR (`IP-CIDR6`, e.g. `fd00::1/128`). */
+    IpCidr6("IP-CIDR6"),
 }
 
 /**
@@ -154,8 +157,10 @@ fun normalizeCaptivePortalRule(raw: String): String? {
  * - [CaptivePortalRuleType.DomainSuffix]: bare domain (`example.com` →
  *   `+.example.com`), wildcard suffix (`+.` / `*.` / `.`), `host:port`,
  *   HTTP(S) URL with a domain host, or `DOMAIN-SUFFIX,...`.
- * - [CaptivePortalRuleType.IpCidr]: IPv4/IPv6 literal, `IP:port`, `[IPv6]:port`,
- *   CIDR, HTTP(S) IP URL, or `IP-CIDR` / `IP-CIDR6`.
+ * - [CaptivePortalRuleType.IpCidr]: IPv4 literal, `IP:port`, CIDR, HTTP(S)
+ *   IPv4 URL, or `IP-CIDR,...`.
+ * - [CaptivePortalRuleType.IpCidr6]: IPv6 literal, `[IPv6]:port`, CIDR,
+ *   HTTP(S) IPv6 URL, or `IP-CIDR6,...`.
  */
 fun normalizeCaptivePortalRule(raw: String, type: CaptivePortalRuleType): String? {
     val trimmed = raw.trim()
@@ -174,13 +179,18 @@ fun normalizeCaptivePortalRule(raw: String, type: CaptivePortalRuleType): String
                 } else {
                     null
                 }
-            CaptivePortalRuleType.IpCidr -> when {
-                kind.equals("IP-CIDR", ignoreCase = true) ->
+            CaptivePortalRuleType.IpCidr ->
+                if (kind.equals("IP-CIDR", ignoreCase = true)) {
                     normalizeIpCidr(payload, allowV4 = true, allowV6 = false)
-                kind.equals("IP-CIDR6", ignoreCase = true) ->
+                } else {
+                    null
+                }
+            CaptivePortalRuleType.IpCidr6 ->
+                if (kind.equals("IP-CIDR6", ignoreCase = true)) {
                     normalizeIpCidr(payload, allowV4 = false, allowV6 = true)
-                else -> null
-            }
+                } else {
+                    null
+                }
         }
     }
 
@@ -216,12 +226,26 @@ fun normalizeCaptivePortalRule(raw: String, type: CaptivePortalRuleType): String
             when {
                 isHttp -> {
                     val host = extractHttpHost(trimmed) ?: return null
-                    normalizeIpCidr(host, allowV4 = true, allowV6 = true)
+                    normalizeIpCidr(host, allowV4 = true, allowV6 = false)
                 }
-                '/' in trimmed -> normalizeIpCidr(trimmed, allowV4 = true, allowV6 = true)
+                '/' in trimmed -> normalizeIpCidr(trimmed, allowV4 = true, allowV6 = false)
                 else -> {
                     val host = stripOptionalPort(trimmed) ?: return null
-                    normalizeIpCidr(host, allowV4 = true, allowV6 = true)
+                    normalizeIpCidr(host, allowV4 = true, allowV6 = false)
+                }
+            }
+        }
+
+        CaptivePortalRuleType.IpCidr6 -> {
+            when {
+                isHttp -> {
+                    val host = extractHttpHost(trimmed) ?: return null
+                    normalizeIpCidr(host, allowV4 = false, allowV6 = true)
+                }
+                '/' in trimmed -> normalizeIpCidr(trimmed, allowV4 = false, allowV6 = true)
+                else -> {
+                    val host = stripOptionalPort(trimmed) ?: return null
+                    normalizeIpCidr(host, allowV4 = false, allowV6 = true)
                 }
             }
         }

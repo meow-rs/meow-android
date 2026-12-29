@@ -247,7 +247,7 @@ class CaptivePortalStoreTest {
         assertNull(normalizeCaptivePortalRule("DOMAIN,hotel.cn,DIRECT", CaptivePortalRuleType.DomainSuffix))
         assertNull(normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.DomainSuffix))
 
-        // IpCidr
+        // IpCidr (IPv4 only)
         assertEquals(
             "1.2.3.4/32",
             normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.IpCidr),
@@ -260,13 +260,29 @@ class CaptivePortalStoreTest {
             "10.10.0.0/16",
             normalizeCaptivePortalRule("10.10.5.6/16", CaptivePortalRuleType.IpCidr),
         )
-        assertEquals(
-            "fd00::/64",
-            normalizeCaptivePortalRule("IP-CIDR6,fd00::1/64,DIRECT", CaptivePortalRuleType.IpCidr),
-        )
+        assertNull(normalizeCaptivePortalRule("fd00::1", CaptivePortalRuleType.IpCidr))
+        assertNull(normalizeCaptivePortalRule("IP-CIDR6,fd00::1/64,DIRECT", CaptivePortalRuleType.IpCidr))
         assertNull(normalizeCaptivePortalRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr))
         assertNull(normalizeCaptivePortalRule("http://portal.hotel.cn/login", CaptivePortalRuleType.IpCidr))
         assertNull(normalizeCaptivePortalRule("0.0.0.0/0", CaptivePortalRuleType.IpCidr))
+
+        // IpCidr6 (IPv6 only)
+        assertEquals(
+            "fd00::1/128",
+            normalizeCaptivePortalRule("FD00::1", CaptivePortalRuleType.IpCidr6),
+        )
+        assertEquals(
+            "fd00::1/128",
+            normalizeCaptivePortalRule("http://[fd00::1]:2060/wifidog/auth", CaptivePortalRuleType.IpCidr6),
+        )
+        assertEquals(
+            "fd00::/64",
+            normalizeCaptivePortalRule("IP-CIDR6,fd00::1/64,DIRECT", CaptivePortalRuleType.IpCidr6),
+        )
+        assertNull(normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("IP-CIDR,1.2.3.4/32,DIRECT", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("::1", CaptivePortalRuleType.IpCidr6))
     }
 
     @Test

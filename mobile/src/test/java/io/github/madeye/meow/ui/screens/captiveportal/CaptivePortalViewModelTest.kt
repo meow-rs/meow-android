@@ -122,6 +122,10 @@ class CaptivePortalViewModelTest {
             vm.onAddRule("10.10.5.6/16", CaptivePortalRuleType.IpCidr),
         )
         assertEquals(
+            AddCaptivePortalRuleResult.Added("fd00::/64"),
+            vm.onAddRule("fd00::1/64", CaptivePortalRuleType.IpCidr6),
+        )
+        assertEquals(
             AddCaptivePortalRuleResult.Invalid,
             vm.onAddRule("1.2.3.5", CaptivePortalRuleType.Domain),
         )
@@ -129,10 +133,14 @@ class CaptivePortalViewModelTest {
             AddCaptivePortalRuleResult.Invalid,
             vm.onAddRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr),
         )
+        assertEquals(
+            AddCaptivePortalRuleResult.Invalid,
+            vm.onAddRule("1.2.3.5", CaptivePortalRuleType.IpCidr6),
+        )
         runCurrent()
 
         assertEquals(
-            listOf("auth.hotel.cn", "+.airport.cn", "10.10.0.0/16"),
+            listOf("auth.hotel.cn", "+.airport.cn", "10.10.0.0/16", "fd00::/64"),
             vm.uiState.value.customRules,
         )
     }
