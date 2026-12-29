@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +53,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.madeye.meow.BuildConfig
 import io.github.madeye.meow.R
-import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
 import io.github.madeye.meow.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.madeye.meow.preference.ThemeMode
 import io.github.madeye.meow.ui.components.GlassCard
@@ -68,11 +66,9 @@ fun SettingsScreen(
     state: SettingsUiState,
     contentPadding: PaddingValues,
     onPerAppProxy: () -> Unit,
+    onCaptivePortal: () -> Unit,
     onShowExitIpChange: (Boolean) -> Unit,
     onBuiltinDnsChange: (Boolean) -> Unit,
-    onCaptivePortalBypassChange: (Boolean) -> Unit,
-    onAddCaptivePortalRule: (String) -> AddCaptivePortalRuleResult,
-    onRemoveCaptivePortalRule: (String) -> Unit,
     onIpv6Change: (Boolean) -> Unit,
     onStartOnBootChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -82,7 +78,6 @@ fun SettingsScreen(
 ) {
     val unavailable = stringResource(R.string.settings_version_unavailable)
     var themeDialog by remember { mutableStateOf(false) }
-    var captivePortalDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -165,33 +160,26 @@ fun SettingsScreen(
                 modifier = Modifier.testTag("settings_builtin_dns"),
             )
             HorizontalDivider(color = MaterialTheme.meow.border)
-            // On (the default) lets public Wi-Fi portals and OEM connectivity
-            // probes bypass Fake-IP and route DIRECT via the gateway's DHCP DNS.
-            SwitchRow(
-                icon = Icons.Filled.Wifi,
-                title = stringResource(R.string.settings_captive_portal),
-                subtitle = stringResource(R.string.settings_captive_portal_desc),
-                checked = state.captivePortalBypass,
-                onCheckedChange = onCaptivePortalBypassChange,
-                modifier = Modifier.testTag("settings_captive_portal"),
-            )
-            HorizontalDivider(color = MaterialTheme.meow.border)
             NavRow(
-                title = stringResource(R.string.settings_captive_portal_rules),
-                icon = Icons.Filled.Tune,
-                onClick = { captivePortalDialog = true },
-                subtitle = if (state.captivePortalRules.isEmpty()) {
-                    stringResource(
-                        R.string.settings_captive_portal_rules_summary_builtin,
-                        BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
-                    )
-                } else {
-                    stringResource(
-                        R.string.settings_captive_portal_rules_summary_custom,
-                        BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
-                        state.captivePortalRules.size,
-                    )
+                title = stringResource(R.string.settings_captive_portal),
+                icon = Icons.Filled.Wifi,
+                onClick = onCaptivePortal,
+                subtitle = when {
+                    !state.captivePortalBypass ->
+                        stringResource(R.string.settings_captive_portal_summary_off)
+                    state.captivePortalRules.isEmpty() ->
+                        stringResource(
+                            R.string.settings_captive_portal_summary_on_builtin,
+                            BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
+                        )
+                    else ->
+                        stringResource(
+                            R.string.settings_captive_portal_summary_on_custom,
+                            BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
+                            state.captivePortalRules.size,
+                        )
                 },
+                modifier = Modifier.testTag("settings_captive_portal"),
             )
             HorizontalDivider(color = MaterialTheme.meow.border)
             // Off (the default) keeps IPv6 off the TUN even when the profile
@@ -233,15 +221,6 @@ fun SettingsScreen(
                 value = stringResource(R.string.settings_source_url),
             )
         }
-    }
-
-    if (captivePortalDialog) {
-        CaptivePortalRulesDialog(
-            customRules = state.captivePortalRules,
-            onAddRule = onAddCaptivePortalRule,
-            onRemoveRule = onRemoveCaptivePortalRule,
-            onDismiss = { captivePortalDialog = false },
-        )
     }
 
     if (themeDialog) {
