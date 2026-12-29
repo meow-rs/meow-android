@@ -28,8 +28,15 @@ class CaptivePortalPreference(
         _config.value = updated
     }
 
-    fun addCustomRule(raw: String): AddCaptivePortalRuleResult {
-        val normalized = normalizeCaptivePortalRule(raw) ?: return AddCaptivePortalRuleResult.Invalid
+    fun addCustomRule(
+        raw: String,
+        type: CaptivePortalRuleType? = null,
+    ): AddCaptivePortalRuleResult {
+        val normalized = if (type != null) {
+            normalizeCaptivePortalRule(raw, type)
+        } else {
+            normalizeCaptivePortalRule(raw)
+        } ?: return AddCaptivePortalRuleResult.Invalid
         val current = _config.value
         if (normalized in BUILTIN_CAPTIVE_PORTAL_DOMAINS || normalized in current.customDomains) {
             return AddCaptivePortalRuleResult.Duplicate

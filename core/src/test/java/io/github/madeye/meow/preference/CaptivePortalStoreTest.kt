@@ -202,4 +202,106 @@ class CaptivePortalStoreTest {
         pref.removeCustomRule("10.10.0.1/32")
         assertTrue(pref.config.value.customDomains.isEmpty())
     }
+
+    @Test
+    fun `normalizeCaptivePortalRule enforces explicitly selected rule type`() {
+        // Domain
+        assertEquals(
+            "portal.hotel.cn",
+            normalizeCaptivePortalRule("portal.hotel.cn", CaptivePortalRuleType.Domain),
+        )
+        assertEquals(
+            "portal.hotel.cn",
+            normalizeCaptivePortalRule("http://portal.hotel.cn:8080/login", CaptivePortalRuleType.Domain),
+        )
+        assertEquals(
+            "portal.hotel.cn",
+            normalizeCaptivePortalRule("DOMAIN,portal.hotel.cn,DIRECT", CaptivePortalRuleType.Domain),
+        )
+        assertNull(normalizeCaptivePortalRule("+.hotel.cn", CaptivePortalRuleType.Domain))
+        assertNull(normalizeCaptivePortalRule("DOMAIN-SUFFIX,hotel.cn,DIRECT", CaptivePortalRuleType.Domain))
+        assertNull(normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.Domain))
+        assertNull(normalizeCaptivePortalRule("http://1.2.3.4:2060/auth", CaptivePortalRuleType.Domain))
+
+        // DomainSuffix (bare domain automatically gets "+." prefix)
+        assertEquals(
+            "+.hotel.cn",
+            normalizeCaptivePortalRule("hotel.cn", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertEquals(
+            "+.hotel.cn",
+            normalizeCaptivePortalRule("+.hotel.cn", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertEquals(
+            "+.hotel.cn",
+            normalizeCaptivePortalRule("*.hotel.cn", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertEquals(
+            "+.hotel.cn",
+            normalizeCaptivePortalRule("http://hotel.cn/login", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertEquals(
+            "+.hotel.cn",
+            normalizeCaptivePortalRule("DOMAIN-SUFFIX,hotel.cn,DIRECT", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertNull(normalizeCaptivePortalRule("DOMAIN,hotel.cn,DIRECT", CaptivePortalRuleType.DomainSuffix))
+        assertNull(normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.DomainSuffix))
+
+        // IpCidr (IPv4 only)
+        assertEquals(
+            "1.2.3.4/32",
+            normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.IpCidr),
+        )
+        assertEquals(
+            "1.2.3.4/32",
+            normalizeCaptivePortalRule("http://1.2.3.4:2060/wifidog/auth", CaptivePortalRuleType.IpCidr),
+        )
+        assertEquals(
+            "10.10.0.0/16",
+            normalizeCaptivePortalRule("10.10.5.6/16", CaptivePortalRuleType.IpCidr),
+        )
+        assertNull(normalizeCaptivePortalRule("fd00::1", CaptivePortalRuleType.IpCidr))
+        assertNull(normalizeCaptivePortalRule("IP-CIDR6,fd00::1/64,DIRECT", CaptivePortalRuleType.IpCidr))
+        assertNull(normalizeCaptivePortalRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr))
+        assertNull(normalizeCaptivePortalRule("http://portal.hotel.cn/login", CaptivePortalRuleType.IpCidr))
+        assertNull(normalizeCaptivePortalRule("0.0.0.0/0", CaptivePortalRuleType.IpCidr))
+
+        // IpCidr6 (IPv6 only)
+        assertEquals(
+            "fd00::1/128",
+            normalizeCaptivePortalRule("FD00::1", CaptivePortalRuleType.IpCidr6),
+        )
+        assertEquals(
+            "fd00::1/128",
+            normalizeCaptivePortalRule("http://[fd00::1]:2060/wifidog/auth", CaptivePortalRuleType.IpCidr6),
+        )
+        assertEquals(
+            "fd00::/64",
+            normalizeCaptivePortalRule("IP-CIDR6,fd00::1/64,DIRECT", CaptivePortalRuleType.IpCidr6),
+        )
+        assertNull(normalizeCaptivePortalRule("1.2.3.4", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("IP-CIDR,1.2.3.4/32,DIRECT", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr6))
+        assertNull(normalizeCaptivePortalRule("::1", CaptivePortalRuleType.IpCidr6))
+    }
+
+    @Test
+    fun `captivePortalRuleDisplay extracts rule type badge and payload`() {
+        assertEquals(
+            CaptivePortalRuleDisplay("DOMAIN", "auth.wis.ruijie.com.cn"),
+            captivePortalRuleDisplay("auth.wis.ruijie.com.cn"),
+        )
+        assertEquals(
+            CaptivePortalRuleDisplay("DOMAIN-SUFFIX", "wiwide.com"),
+            captivePortalRuleDisplay("+.wiwide.com"),
+        )
+        assertEquals(
+            CaptivePortalRuleDisplay("IP-CIDR", "1.2.3.4/32"),
+            captivePortalRuleDisplay("1.2.3.4/32"),
+        )
+        assertEquals(
+            CaptivePortalRuleDisplay("IP-CIDR6", "fd00::1/128"),
+            captivePortalRuleDisplay("fd00::1/128"),
+        )
+    }
 }

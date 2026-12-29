@@ -1,5 +1,6 @@
 package io.github.madeye.meow.ui.screens.captiveportal
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,16 +13,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +61,8 @@ import io.github.madeye.meow.R
 import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
 import io.github.madeye.meow.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.madeye.meow.preference.CaptivePortalPreference
+import io.github.madeye.meow.preference.CaptivePortalRuleType
+import io.github.madeye.meow.preference.captivePortalRuleDisplay
 import io.github.madeye.meow.ui.components.GlassCard
 import io.github.madeye.meow.ui.components.SectionHeader
 import io.github.madeye.meow.ui.theme.MeowTextStyles
@@ -88,8 +100,11 @@ class CaptivePortalViewModel(
         }
     }
 
-    fun onAddRule(raw: String): AddCaptivePortalRuleResult = try {
-        preference.addCustomRule(raw)
+    fun onAddRule(
+        raw: String,
+        type: CaptivePortalRuleType? = null,
+    ): AddCaptivePortalRuleResult = try {
+        preference.addCustomRule(raw, type)
     } catch (e: IOException) {
         Timber.w(e, "saving custom captive-portal rule failed")
         AddCaptivePortalRuleResult.Invalid
@@ -105,25 +120,28 @@ class CaptivePortalViewModel(
 }
 
 /**
- * Dedicated settings page for captive-portal bypass: master switch, user-added
- * custom rules, and the read-only list of built-in portal and OEM connectivity
- * check domains.
+ * Dedicated settings page for captive-portal bypass: master switch, typed
+ * user-added custom rules, and the read-only list of built-in portal domains,
+ * gateway IPs, and OEM connectivity checks.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptivePortalScreen(
     state: CaptivePortalUiState,
     contentPadding: PaddingValues,
     onEnabledChange: (Boolean) -> Unit,
-    onAddRule: (String) -> AddCaptivePortalRuleResult,
+    onAddRule: (String, CaptivePortalRuleType) -> AddCaptivePortalRuleResult,
     onRemoveRule: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.meow
+    var selectedType by rememberSaveable { mutableStateOf(CaptivePortalRuleType.Domain) }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var errorRes by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun submit() {
-        when (onAddRule(draft)) {
+        when (onAddRule(draft, selectedType)) {
             is AddCaptivePortalRuleResult.Added -> {
                 draft = ""
                 errorRes = null
@@ -132,7 +150,12 @@ fun CaptivePortalScreen(
                 errorRes = R.string.settings_captive_portal_rule_duplicate
             }
             AddCaptivePortalRuleResult.Invalid -> {
-                errorRes = R.string.settings_captive_portal_rule_invalid
+                errorRes = when (selectedType) {
+                    CaptivePortalRuleType.Domain -> R.string.settings_captive_portal_invalid_domain
+                    CaptivePortalRuleType.DomainSuffix -> R.string.settings_captive_portal_invalid_suffix
+                    CaptivePortalRuleType.IpCidr -> R.string.settings_captive_portal_invalid_ip_cidr
+                    CaptivePortalRuleType.IpCidr6 -> R.string.settings_captive_portal_invalid_ip_cidr6
+                }
             }
         }
     }
@@ -195,37 +218,116 @@ fun CaptivePortalScreen(
         Spacer(Modifier.height(8.dp))
         SectionHeader(stringResource(R.string.settings_captive_portal_custom_header))
         GlassCard(contentPadding = PaddingValues(16.dp)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    if (errorRes != null) errorRes = null
+                },
+                placeholder = {
+                    Text(
+                        text = stringResource(
+                            when (selectedType) {
+                                CaptivePortalRuleType.Domain ->
+                                    R.string.settings_captive_portal_placeholder_domain
+                                CaptivePortalRuleType.DomainSuffix ->
+                                    R.string.settings_captive_portal_placeholder_suffix
+                                CaptivePortalRuleType.IpCidr ->
+                                    R.string.settings_captive_portal_placeholder_ip_cidr
+                                CaptivePortalRuleType.IpCidr6 ->
+                                    R.string.settings_captive_portal_placeholder_ip_cidr6
+                            },
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                isError = errorRes != null,
+                supportingText = errorRes?.let { res ->
+                    { Text(stringResource(res)) }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("captive_portal_rule_input"),
+            )
+
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it
-                        if (errorRes != null) errorRes = null
-                    },
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.settings_captive_portal_rule_placeholder),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    isError = errorRes != null,
-                    supportingText = errorRes?.let { res ->
-                        { Text(stringResource(res)) }
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("captive_portal_rule_input"),
-                )
+                ExposedDropdownMenuBox(
+                    expanded = typeMenuExpanded,
+                    onExpandedChange = { typeMenuExpanded = it },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    OutlinedTextField(
+                        value = selectedType.wireName,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(stringResource(R.string.settings_captive_portal_rule_type)) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.merge(MeowTextStyles.monoDigits),
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeMenuExpanded)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, true)
+                            .testTag("captive_portal_rule_type_select"),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = typeMenuExpanded,
+                        onDismissRequest = { typeMenuExpanded = false },
+                        shape = MaterialTheme.shapes.medium,
+                        containerColor = colors.panel,
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        CaptivePortalRuleType.entries.forEach { option ->
+                            val selected = option == selectedType
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.wireName,
+                                        style = MaterialTheme.typography.bodyMedium.merge(
+                                            MeowTextStyles.monoDigits,
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Spacer(Modifier.size(18.dp))
+                                    }
+                                },
+                                onClick = {
+                                    typeMenuExpanded = false
+                                    if (selectedType != option) {
+                                        selectedType = option
+                                        errorRes = null
+                                    }
+                                },
+                                modifier = Modifier.testTag(
+                                    "captive_portal_rule_type_${option.name.lowercase()}",
+                                ),
+                            )
+                        }
+                    }
+                }
                 // Pin container/content to primaryContainer so the pill reads as
                 // Meow's blue accent rather than M3's default ginger secondary.
+                // Offset down slightly so it centers against the outlined box
+                // rather than the floating label above it.
                 FilledTonalIconButton(
                     onClick = ::submit,
                     enabled = draft.isNotBlank(),
@@ -234,7 +336,7 @@ fun CaptivePortalScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
                     modifier = Modifier
-                        .padding(top = 4.dp)
+                        .padding(top = 6.dp)
                         .size(48.dp)
                         .testTag("captive_portal_rule_add"),
                 ) {
@@ -244,13 +346,6 @@ fun CaptivePortalScreen(
                     )
                 }
             }
-
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.settings_captive_portal_rules_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.mutedText,
-            )
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = colors.border)
@@ -268,17 +363,22 @@ fun CaptivePortalScreen(
                         if (index > 0) {
                             HorizontalDivider(color = colors.border)
                         }
+                        val display = captivePortalRuleDisplay(rule)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp)
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            RuleTypeBadge(label = display.typeBadge)
                             Text(
-                                text = rule,
+                                text = display.payload,
                                 style = MaterialTheme.typography.bodyMedium.merge(MeowTextStyles.monoDigits),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .wrapContentWidth(Alignment.Start),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -318,14 +418,45 @@ fun CaptivePortalScreen(
             HorizontalDivider(color = colors.border)
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BUILTIN_CAPTIVE_PORTAL_DOMAINS.forEach { domain ->
-                    Text(
-                        text = domain,
-                        style = MaterialTheme.typography.bodySmall.merge(MeowTextStyles.monoDigits),
-                        color = colors.mutedText,
-                    )
+                BUILTIN_CAPTIVE_PORTAL_DOMAINS.forEach { rule ->
+                    val display = captivePortalRuleDisplay(rule)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RuleTypeBadge(label = display.typeBadge, muted = true)
+                        Text(
+                            text = display.payload,
+                            style = MaterialTheme.typography.bodySmall.merge(MeowTextStyles.monoDigits),
+                            color = colors.mutedText,
+                            modifier = Modifier
+                                .weight(1f)
+                                .wrapContentWidth(Alignment.Start),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RuleTypeBadge(
+    label: String,
+    muted: Boolean = false,
+) {
+    val colors = MaterialTheme.meow
+    val tint = if (muted) colors.mutedText else colors.accent
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.merge(MeowTextStyles.monoDigits),
+        color = tint,
+        maxLines = 1,
+        modifier = Modifier
+            .background(tint.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
