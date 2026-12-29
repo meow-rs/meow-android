@@ -9,6 +9,7 @@ import io.github.madeye.meow.core.MeowCore
 import io.github.madeye.meow.database.ClashProfile
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsStore
+import io.github.madeye.meow.preference.CaptivePortalStore
 import io.github.madeye.meow.preference.Ipv6Store
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.traffic.TrafficNetwork
@@ -116,17 +117,25 @@ class MeowInstance(val profile: ClashProfile) {
         // the user turned it on; the TUN is built from the value the engine
         // records (see [tunIpv6]).
         val ipv6 = Ipv6Store.default.load()
+        // Settings' captive-portal bypass switch (default on) plus any
+        // user-configured custom rules.
+        val captivePortal = CaptivePortalStore.default.load()
         // A fresh secret per start, so no other app on the device can use the
         // API; a profile that sets `secret:` keeps its own instead.
         // Before the start, so the traffic ledger counts days in the
-        // device's zone from its first flush.
+        // device's zone from its first flush, and `system` DNS upstreams
+        // (including built-in captive-portal exemptions) already know the
+        // physical network's DHCP DNS servers.
         pushTimeZone()
+        MeowCore.nativeSetSystemDns(currentSystemDns(context).toTypedArray())
         val result = MeowCore.nativeStartEngine(
             "127.0.0.1:9090",
             ApiSecretStore.mint(),
             routeMode,
             builtinDns,
             ipv6,
+            captivePortal.enabled,
+            captivePortal.customDomains.toTypedArray(),
         )
         if (result != 0) {
             throw RuntimeException("Failed to start engine: ${MeowCore.nativeGetLastError()}")
@@ -139,7 +148,10 @@ class MeowInstance(val profile: ClashProfile) {
         }
         val meter = NetworkTrafficMeter(startedAt = System.currentTimeMillis())
         var outbound: Network? = null
-        networks = DefaultNetwork(context) { network, capabilities ->
+        networks = DefaultNetwork(
+            context = context,
+            onDnsServers = { servers -> MeowCore.nativeSetSystemDns(servers.toTypedArray()) },
+        ) { network, capabilities ->
             // Every network change also re-reads the zone: one that moves
             // the device to another is, more often than not, a trip.
             pushTimeZone()

@@ -17,7 +17,7 @@ import kotlinx.serialization.Serializable
  * Subscriptions — and from there the YAML editor — and Rules; Proxy Groups,
  * which pushes a node's detail page; Utility, which pushes the monitoring screens (Connections / DNS / Traffic /
  * Logs), where a connection pushes its detail page, which pushes Rules at
- * the rule it matched; and Settings, which pushes Per-App Proxy.
+ * the rule it matched; and Settings, which pushes Per-App Proxy and Captive Portal Bypass.
  */
 sealed interface Dest {
     @Serializable data object Home : Dest
@@ -52,6 +52,8 @@ sealed interface Dest {
     ) : Dest
 
     @Serializable data object PerAppProxy : Dest
+
+    @Serializable data object CaptivePortal : Dest
 
     @Serializable data class YamlEditor(val profileId: Long) : Dest
 

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
 import io.github.madeye.meow.Core
+import io.github.madeye.meow.preference.CaptivePortalStore
 import io.github.madeye.meow.preference.DataStore
 import io.github.madeye.meow.preference.PerAppConfigStore
 import io.github.madeye.meow.repo.PerAppMode
@@ -23,9 +24,20 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     companion object {
         private const val VPN_MTU = 1500
         private const val PRIVATE_VLAN4_CLIENT = "172.19.0.1"
-        private const val PRIVATE_VLAN4_ROUTER = "172.19.0.2"
+        internal const val PRIVATE_VLAN4_ROUTER = "172.19.0.2"
         private const val PRIVATE_VLAN6_CLIENT = "fdfe:dcba:9876::1"
-        private const val PRIVATE_VLAN6_ROUTER = "fdfe:dcba:9876::2"
+        internal const val PRIVATE_VLAN6_ROUTER = "fdfe:dcba:9876::2"
+
+        /**
+         * Android's system captive-portal sign-in packages (GMS and AOSP).
+         * Always bypassed unless the user runs an explicit Proxy allowlist, so
+         * the system Wi-Fi login sheet talks directly over the unvalidated
+         * Wi-Fi network even when cellular is also active.
+         */
+        internal val CAPTIVE_PORTAL_PACKAGES = listOf(
+            "com.google.android.captiveportallogin",
+            "com.android.captiveportallogin",
+        )
 
         /** `android.os.Process.INVALID_UID`, a constant that only exists from API 29. */
         private const val INVALID_UID = -1
@@ -187,28 +199,25 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // the whole app's uid would also exempt traffic users may want to
         // intercept (e.g. a built-in browser preview) and would shadow the
         // protect path the rest of the stack is designed around.
-        if (perAppPackages.isNotEmpty()) when (PerAppMode.from(perAppMode)) {
-            PerAppMode.Bypass -> {
-                // All apps except selected go through VPN.
-                for (pkg in perAppPackages) {
-                    try { builder.addDisallowedApplication(pkg) }
-                    // Vanished packages plus OEM RuntimeExceptions — one bad
-                    // entry must not abort the whole establish.
-                    catch (_: Exception) { }
-                }
-            }
-            PerAppMode.Proxy -> {
-                // Only selected apps go through VPN.
-                for (pkg in perAppPackages) {
-                    try { builder.addAllowedApplication(pkg) }
-                    catch (_: Exception) { }
-                }
-            }
-            null ->
-                // Only reachable when the legacy prefs key itself is unknown
-                // (the file path is filtered above). Apply no per-app routing
-                // rather than guess: the tunnel covers everything.
-                Timber.w("VpnService: unknown per-app mode '$perAppMode'; routing all apps")
+        val resolvedMode = PerAppMode.from(perAppMode)
+        val captivePortalBypass = CaptivePortalStore.default.load().enabled
+        if (perAppPackages.isNotEmpty() && resolvedMode == null) {
+            // Only reachable when the legacy prefs key itself is unknown
+            // (the file path is filtered above). Apply no per-app routing
+            // rather than guess: the tunnel covers everything except the
+            // system captive-portal login helper when captive-portal bypass is on.
+            Timber.w("VpnService: unknown per-app mode '$perAppMode'; routing all apps")
+        }
+        val appRouting = resolveVpnAppRouting(resolvedMode, perAppPackages, captivePortalBypass)
+        for (pkg in appRouting.disallowed) {
+            try { builder.addDisallowedApplication(pkg) }
+            // Vanished packages, absent GMS/AOSP portal variant, plus OEM
+            // RuntimeExceptions — one bad entry must not abort establish.
+            catch (_: Exception) { }
+        }
+        for (pkg in appRouting.allowed) {
+            try { builder.addAllowedApplication(pkg) }
+            catch (_: Exception) { }
         }
 
         active = true
@@ -245,5 +254,37 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     override fun onDestroy() {
         super.onDestroy()
         data.binder.close()
+    }
+}
+
+internal data class VpnAppRouting(
+    val allowed: Set<String> = emptySet(),
+    val disallowed: Set<String> = emptySet(),
+)
+
+/**
+ * Computes the mutually-exclusive `allowed` / `disallowed` package lists for
+ * [android.net.VpnService.Builder]. When [captivePortalBypass] is enabled,
+ * excludes Android's system `CaptivePortalLogin` packages unless an explicit
+ * [PerAppMode.Proxy] allowlist is active (which already leaves them outside
+ * the VPN unless the user explicitly added them).
+ */
+internal fun resolveVpnAppRouting(
+    perAppMode: PerAppMode?,
+    perAppPackages: Set<String>,
+    captivePortalBypass: Boolean = true,
+): VpnAppRouting {
+    val portalDisallowed = if (captivePortalBypass) {
+        VpnService.CAPTIVE_PORTAL_PACKAGES.toSet()
+    } else {
+        emptySet()
+    }
+    return when {
+        perAppPackages.isNotEmpty() && perAppMode == PerAppMode.Proxy ->
+            VpnAppRouting(allowed = perAppPackages)
+        perAppPackages.isNotEmpty() && perAppMode == PerAppMode.Bypass ->
+            VpnAppRouting(disallowed = perAppPackages + portalDisallowed)
+        else ->
+            VpnAppRouting(disallowed = portalDisallowed)
     }
 }

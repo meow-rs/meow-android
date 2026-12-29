@@ -38,7 +38,7 @@ jobs:
 
       - name: Install Android NDK
         run: |
-          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;28.2.13676358" "ndk;27.0.12077973"
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;30.0.16248370"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Gradle cache
@@ -88,12 +88,12 @@ jobs:
             ~/.cargo/git
             ~/.cargo/bin/cargo-ndk
             core/src/main/rust/meow-android-ffi/target
-          key: cargo-androidtest-${{ runner.os }}-${{ hashFiles('core/src/main/rust/**/Cargo.lock') }}
-          restore-keys: cargo-androidtest-${{ runner.os }}-
+          key: cargo-androidtest-${{ runner.os }}-ndk30-${{ hashFiles('core/src/main/rust/**/Cargo.lock') }}
+          restore-keys: cargo-androidtest-${{ runner.os }}-ndk30-
 
       - name: Install Android NDK
         run: |
-          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;28.2.13676358" "ndk;27.0.12077973"
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;30.0.16248370"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Install cargo-ndk

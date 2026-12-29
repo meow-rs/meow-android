@@ -39,6 +39,296 @@ pub fn tunnel() -> Option<Tunnel> {
 /// xiaohongshu.com.
 pub(crate) const BUILTIN_NAMESERVERS: &[&str] = &["tcp://119.29.29.29", "tcp://223.5.5.5"];
 
+use std::borrow::Cow;
+
+/// Public Wi-Fi captive-portal or connectivity-check domain that must bypass
+/// Fake-IP, resolve via the physical network's DHCP/system DNS (public
+/// TCP/DoH upstreams are blocked before portal login completes), and connect
+/// `DIRECT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaptivePortalDomain {
+    pub(crate) domain: Cow<'static, str>,
+    pub(crate) include_subdomains: bool,
+}
+
+impl CaptivePortalDomain {
+    const fn exact(domain: &'static str) -> Self {
+        Self {
+            domain: Cow::Borrowed(domain),
+            include_subdomains: false,
+        }
+    }
+
+    const fn suffix(domain: &'static str) -> Self {
+        Self {
+            domain: Cow::Borrowed(domain),
+            include_subdomains: true,
+        }
+    }
+
+    /// Parses a user-supplied captive-portal rule into a canonical entry.
+    /// Accepts:
+    /// - Exact host: `auth.wis.ruijie.com.cn`
+    /// - Suffix wildcard: `+.wiwide.com`, `*.wiwide.com`, `.wiwide.com`
+    /// - Clash rule syntax: `DOMAIN,host[,DIRECT]` / `DOMAIN-SUFFIX,host[,DIRECT]`
+    /// - HTTP(S) URL: `http://auth.wis.ruijie.com.cn/path`
+    pub(crate) fn parse_rule(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (candidate, include_subdomains) = if let Some((kind, rest)) = trimmed.split_once(',') {
+            let kind = kind.trim();
+            let payload = rest.split(',').next()?.trim();
+            if kind.eq_ignore_ascii_case("DOMAIN") {
+                (payload, false)
+            } else if kind.eq_ignore_ascii_case("DOMAIN-SUFFIX") {
+                (payload, true)
+            } else {
+                return None;
+            }
+        } else if let Some(after_scheme) = strip_http_scheme(trimmed) {
+            let authority = after_scheme
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            let host_port = authority.rsplit('@').next().unwrap_or(authority);
+            let host = host_port
+                .split_once(':')
+                .map_or(host_port, |(host, _)| host);
+            (host, false)
+        } else if let Some(rest) = trimmed
+            .strip_prefix("+.")
+            .or_else(|| trimmed.strip_prefix("*."))
+            .or_else(|| trimmed.strip_prefix('.'))
+        {
+            (rest, true)
+        } else {
+            (trimmed, false)
+        };
+
+        let normalized = normalize_domain_host(candidate)?;
+        Some(Self {
+            domain: Cow::Owned(normalized),
+            include_subdomains,
+        })
+    }
+
+    pub(crate) fn dns_pattern(&self) -> String {
+        if self.include_subdomains {
+            format!("+.{}", self.domain)
+        } else {
+            self.domain.to_string()
+        }
+    }
+
+    pub(crate) fn direct_rule(&self) -> String {
+        if self.include_subdomains {
+            format!("DOMAIN-SUFFIX,{},DIRECT", self.domain)
+        } else {
+            format!("DOMAIN,{},DIRECT", self.domain)
+        }
+    }
+
+    pub(crate) fn matches_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.');
+        let domain = self.domain.as_ref();
+        if host.eq_ignore_ascii_case(domain) {
+            return true;
+        }
+        if !self.include_subdomains {
+            return false;
+        }
+        host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain)
+    }
+
+    fn matches_dns_key(&self, raw: &str) -> bool {
+        let trimmed = raw.trim().trim_end_matches('.');
+        let stripped = trimmed
+            .strip_prefix("+.")
+            .or_else(|| trimmed.strip_prefix("*."))
+            .or_else(|| trimmed.strip_prefix('.'));
+        let domain = self.domain.as_ref();
+        if self.include_subdomains {
+            stripped.unwrap_or(trimmed).eq_ignore_ascii_case(domain)
+        } else {
+            trimmed.eq_ignore_ascii_case(domain)
+                || trimmed
+                    .strip_prefix("+.")
+                    .is_some_and(|rest| rest.eq_ignore_ascii_case(domain))
+        }
+    }
+
+    fn matches_rule(&self, raw: &str) -> bool {
+        let mut parts = raw.split(',');
+        let Some(kind) = parts.next().map(str::trim) else {
+            return false;
+        };
+        let Some(payload) = parts.next().map(|p| p.trim().trim_end_matches('.')) else {
+            return false;
+        };
+        if !payload.eq_ignore_ascii_case(self.domain.as_ref()) {
+            return false;
+        }
+        if self.include_subdomains {
+            kind.eq_ignore_ascii_case("DOMAIN-SUFFIX")
+        } else {
+            kind.eq_ignore_ascii_case("DOMAIN") || kind.eq_ignore_ascii_case("DOMAIN-SUFFIX")
+        }
+    }
+}
+
+fn strip_http_scheme(raw: &str) -> Option<&str> {
+    if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
+        Some(&raw[7..])
+    } else if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
+        Some(&raw[8..])
+    } else {
+        None
+    }
+}
+
+fn normalize_domain_host(raw: &str) -> Option<String> {
+    let host = raw.trim().trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 || !host.contains('.') {
+        return None;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let mut last_label = "";
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+        last_label = label;
+    }
+    if !last_label.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+/// Built-in public Wi-Fi captive-portal and China-reachable OEM connectivity
+/// probe exemptions:
+/// - Commercial Wi-Fi portals:
+///   - `wiwide.com` / `wiwide.net`: WiWide (迈外迪), used by Starbucks China,
+///     airports, malls, and chain venues (e.g. `wiportal.wiwide.com`).
+///   - `auth.wis.ruijie.com.cn`: Ruijie WIS cloud Wi-Fi auth portal used by
+///     hotels, campuses, and enterprises.
+/// - OEM / OS captive-portal probes (reachable directly in China so pre-auth
+///   HTTP 204 checks trigger the gateway's 302 portal redirect without
+///   blocking on unreachable public DoH/TCP resolvers):
+///   - vivo / iQOO (OriginOS / FuntouchOS): `wifi.vivo.com.cn`,
+///     `wifi.vivo.com`, `connectivitycheck.vivo.com.cn`
+///   - OPPO / OnePlus / Realme (ColorOS): `conn1.oppomobile.com`,
+///     `conn2.oppomobile.com`, `conn1.coloros.com` .. `conn5.coloros.com`
+///   - Xiaomi / HyperOS: `connect.rom.miui.com`
+///   - Huawei / Honor: `connectivitycheck.platform.hicloud.com`,
+///     `connectivitycheck.platform.hihonorcloud.com`
+///   - Samsung China: `connectivity.samsung.com.cn`
+///   - Apple: `captive.apple.com`
+///
+/// Google's `connectivitycheck.gstatic.com`, `clients3.google.com`,
+/// `www.google.com`, and `www.gstatic.com` are deliberately excluded: forcing
+/// them `DIRECT` would break Wi-Fi validation on Pixel/AOSP devices in China
+/// or hijack static Google assets.
+pub(crate) const CAPTIVE_PORTAL_DOMAINS: &[CaptivePortalDomain] = &[
+    CaptivePortalDomain::suffix("wiwide.com"),
+    CaptivePortalDomain::suffix("wiwide.net"),
+    CaptivePortalDomain::exact("auth.wis.ruijie.com.cn"),
+    CaptivePortalDomain::exact("wifi.vivo.com.cn"),
+    CaptivePortalDomain::exact("wifi.vivo.com"),
+    CaptivePortalDomain::exact("connectivitycheck.vivo.com.cn"),
+    CaptivePortalDomain::exact("conn1.oppomobile.com"),
+    CaptivePortalDomain::exact("conn2.oppomobile.com"),
+    CaptivePortalDomain::exact("conn1.coloros.com"),
+    CaptivePortalDomain::exact("conn2.coloros.com"),
+    CaptivePortalDomain::exact("conn3.coloros.com"),
+    CaptivePortalDomain::exact("conn4.coloros.com"),
+    CaptivePortalDomain::exact("conn5.coloros.com"),
+    CaptivePortalDomain::exact("connect.rom.miui.com"),
+    CaptivePortalDomain::exact("connectivitycheck.platform.hicloud.com"),
+    CaptivePortalDomain::exact("connectivitycheck.platform.hihonorcloud.com"),
+    CaptivePortalDomain::exact("connectivity.samsung.com.cn"),
+    CaptivePortalDomain::exact("captive.apple.com"),
+];
+
+/// Effective captive-portal bypass configuration for an engine session:
+/// on by default with [`CAPTIVE_PORTAL_DOMAINS`], optionally extended with
+/// user-configured custom rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptivePortalPolicy {
+    enabled: bool,
+    domains: Vec<CaptivePortalDomain>,
+}
+
+impl Default for CaptivePortalPolicy {
+    fn default() -> Self {
+        Self::new(true, &[])
+    }
+}
+
+impl CaptivePortalPolicy {
+    pub fn new(enabled: bool, custom_rules: &[String]) -> Self {
+        if !enabled {
+            return Self::disabled();
+        }
+        let mut domains: Vec<CaptivePortalDomain> = CAPTIVE_PORTAL_DOMAINS.to_vec();
+        for raw in custom_rules {
+            let Some(parsed) = CaptivePortalDomain::parse_rule(raw) else {
+                continue;
+            };
+            let duplicate = domains.iter().any(|existing| {
+                existing.include_subdomains == parsed.include_subdomains
+                    && existing.domain.eq_ignore_ascii_case(parsed.domain.as_ref())
+            });
+            if !duplicate {
+                domains.push(parsed);
+            }
+        }
+        Self {
+            enabled: true,
+            domains,
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            domains: Vec::new(),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn domains(&self) -> &[CaptivePortalDomain] {
+        &self.domains
+    }
+
+    pub(crate) fn matches_host(&self, host: &str) -> bool {
+        self.enabled && self.domains.iter().any(|entry| entry.matches_host(host))
+    }
+}
+
+/// Returns the active engine session's captive-portal policy, if any.
+pub(crate) fn active_captive_portal() -> Option<std::sync::Arc<CaptivePortalPolicy>> {
+    crate::CAPTIVE_PORTAL.read().clone()
+}
+
 /// Where the engine's DNS upstreams come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsUpstreams {
@@ -63,6 +353,7 @@ pub enum DnsUpstreams {
 pub(crate) fn engine_dns_block(
     profile_dns: Option<serde_yaml::Value>,
     upstreams: DnsUpstreams,
+    captive_portal: &CaptivePortalPolicy,
 ) -> serde_yaml::Mapping {
     let mut dns = match (upstreams, profile_dns) {
         (DnsUpstreams::Profile, Some(serde_yaml::Value::Mapping(dns))) => dns,
@@ -89,7 +380,125 @@ pub(crate) fn engine_dns_block(
             dns.insert(key.into(), builtin());
         }
     }
+    inject_captive_portal_dns(&mut dns, captive_portal);
     dns
+}
+
+/// Whether `dns.fake-ip-filter-mode` selects whitelist semantics (where adding
+/// a domain to `fake-ip-filter` would force Fake-IP rather than bypass it).
+fn is_fake_ip_whitelist(value: Option<&serde_yaml::Value>) -> bool {
+    value
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|mode| {
+            mode.eq_ignore_ascii_case("whitelist") || mode.eq_ignore_ascii_case("white-list")
+        })
+}
+
+/// Ensures captive-portal domains bypass Fake-IP and resolve through Android's
+/// physical-network `system` DNS ahead of any broad profile matcher
+/// (`geosite:*` / `rule-set:*`), while preserving explicit user entries for the
+/// same domain. No-op when `captive_portal` is disabled.
+fn inject_captive_portal_dns(dns: &mut serde_yaml::Mapping, captive_portal: &CaptivePortalPolicy) {
+    let domains = captive_portal.domains();
+    if !captive_portal.is_enabled() || domains.is_empty() {
+        return;
+    }
+
+    if !is_fake_ip_whitelist(dns.get("fake-ip-filter-mode")) {
+        let key = serde_yaml::Value::String("fake-ip-filter".into());
+        match dns.get_mut(&key) {
+            None | Some(serde_yaml::Value::Null) => {
+                let seq = domains
+                    .iter()
+                    .map(|entry| serde_yaml::Value::String(entry.dns_pattern()))
+                    .collect();
+                dns.insert(key, serde_yaml::Value::Sequence(seq));
+            }
+            Some(serde_yaml::Value::Sequence(seq)) => {
+                for entry in domains {
+                    let exists = seq
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| entry.matches_dns_key(s)));
+                    if !exists {
+                        seq.push(serde_yaml::Value::String(entry.dns_pattern()));
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    let policy_key = serde_yaml::Value::String("nameserver-policy".into());
+    match dns.get(&policy_key) {
+        None | Some(serde_yaml::Value::Null) => {
+            let mut map = serde_yaml::Mapping::new();
+            for entry in domains {
+                map.insert(
+                    serde_yaml::Value::String(entry.dns_pattern()),
+                    serde_yaml::Value::String("system".into()),
+                );
+            }
+            dns.insert(policy_key, serde_yaml::Value::Mapping(map));
+        }
+        Some(serde_yaml::Value::Mapping(_)) => {
+            if let Some(serde_yaml::Value::Mapping(existing)) = dns.remove(&policy_key) {
+                let mut merged = serde_yaml::Mapping::new();
+                for entry in domains {
+                    let exists = existing
+                        .keys()
+                        .any(|k| k.as_str().is_some_and(|s| entry.matches_dns_key(s)));
+                    if !exists {
+                        merged.insert(
+                            serde_yaml::Value::String(entry.dns_pattern()),
+                            serde_yaml::Value::String("system".into()),
+                        );
+                    }
+                }
+                for (k, v) in existing {
+                    merged.insert(k, v);
+                }
+                dns.insert(policy_key, serde_yaml::Value::Mapping(merged));
+            }
+        }
+        Some(_) => {}
+    }
+
+    // When a profile configures `direct-nameserver` (which `DirectAdapter`
+    // re-queries even after `fake-ip-filter` returned a real IP for TCP), let
+    // it honor `nameserver-policy` unless the profile explicitly disabled it.
+    let follow_key = serde_yaml::Value::String("direct-nameserver-follow-policy".into());
+    if lists_anything(dns.get("direct-nameserver")) && !dns.contains_key(&follow_key) {
+        dns.insert(follow_key, serde_yaml::Value::Bool(true));
+    }
+}
+
+/// Prepends `DIRECT` rules for captive-portal domains at the top of `rules:`
+/// so broad `MATCH` / `RULE-SET` rules never send pre-auth Wi-Fi portal
+/// traffic through a proxy. Skips any domain the profile already names.
+fn prepend_captive_portal_rules(
+    doc: &mut serde_yaml::Mapping,
+    captive_portal: &CaptivePortalPolicy,
+) {
+    let domains = captive_portal.domains();
+    if !captive_portal.is_enabled() || domains.is_empty() {
+        return;
+    }
+    let Some(serde_yaml::Value::Sequence(rules)) = doc.get_mut("rules") else {
+        return;
+    };
+    let mut prefix = Vec::new();
+    for entry in domains {
+        let exists = rules
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| entry.matches_rule(s)));
+        if !exists {
+            prefix.push(serde_yaml::Value::String(entry.direct_rule()));
+        }
+    }
+    if !prefix.is_empty() {
+        prefix.append(rules);
+        *rules = prefix;
+    }
 }
 
 /// Whether a nameserver-list key is set to something. A value that is not
@@ -104,19 +513,32 @@ fn lists_anything(value: Option<&serde_yaml::Value>) -> bool {
 
 /// Strip the shorthand listener ports + explicit `listeners:` array +
 /// `sniffer:` block from a raw config YAML, replace its `dns:` block with
-/// [`engine_dns_block`], default `connection-notes` to on, and write
-/// Settings' IPv6 switch into `ipv6:`. Operates on a generic
-/// `serde_yaml::Value` so unmodelled top-level keys (`tun:`,
-/// `experimental:`, `profile:`, etc.) round-trip unchanged.
+/// [`engine_dns_block`], prepend captive-portal `DIRECT` rules (using the
+/// default policy), default `connection-notes` to on, and write Settings' IPv6
+/// switch into `ipv6:`. Operates on a generic `serde_yaml::Value` so
+/// unmodelled top-level keys (`tun:`, `experimental:`, `profile:`, etc.)
+/// round-trip unchanged.
+#[cfg(test)]
 pub fn strip_and_inject(yaml: &str, upstreams: DnsUpstreams, ipv6: bool) -> Result<String> {
-    strip(yaml, upstreams, ipv6).map(|(stripped, _)| stripped)
+    strip_and_inject_with_policy(yaml, upstreams, ipv6, &CaptivePortalPolicy::default())
 }
 
-/// [`strip_and_inject`], also handing back the profile's own `dns:` block.
+/// [`strip_and_inject`] with an explicit [`CaptivePortalPolicy`].
+pub fn strip_and_inject_with_policy(
+    yaml: &str,
+    upstreams: DnsUpstreams,
+    ipv6: bool,
+    captive_portal: &CaptivePortalPolicy,
+) -> Result<String> {
+    strip(yaml, upstreams, ipv6, captive_portal).map(|(stripped, _)| stripped)
+}
+
+/// [`strip_and_inject_with_policy`], also handing back the profile's own `dns:` block.
 fn strip(
     yaml: &str,
     upstreams: DnsUpstreams,
     ipv6: bool,
+    captive_portal: &CaptivePortalPolicy,
 ) -> Result<(String, Option<serde_yaml::Value>)> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(yaml).context("parsing config YAML")?;
     let mut profile_dns = None;
@@ -142,8 +564,13 @@ fn strip(
         }
         m.insert(
             serde_yaml::Value::String("dns".into()),
-            serde_yaml::Value::Mapping(engine_dns_block(profile_dns.clone(), upstreams)),
+            serde_yaml::Value::Mapping(engine_dns_block(
+                profile_dns.clone(),
+                upstreams,
+                captive_portal,
+            )),
         );
+        prepend_captive_portal_rules(m, captive_portal);
         // In the YAML rather than only on the tunnel: the API's config
         // rebuilds re-read the flag from the raw config they apply.
         let notes = serde_yaml::Value::String("connection-notes".into());
@@ -238,8 +665,22 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let (profile, profile_dns) = strip(yaml, DnsUpstreams::Profile, ipv6)?;
-    let builtin = strip_and_inject(yaml, DnsUpstreams::Builtin, ipv6)?;
+    load_with_dns_fallback_with_policy(yaml, ipv6, &CaptivePortalPolicy::default(), load).await
+}
+
+/// [`load_with_dns_fallback`] with an explicit [`CaptivePortalPolicy`].
+pub async fn load_with_dns_fallback_with_policy<T, F, Fut>(
+    yaml: &str,
+    ipv6: bool,
+    captive_portal: &CaptivePortalPolicy,
+    load: F,
+) -> Result<Loaded<T>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let (profile, profile_dns) = strip(yaml, DnsUpstreams::Profile, ipv6, captive_portal)?;
+    let builtin = strip_and_inject_with_policy(yaml, DnsUpstreams::Builtin, ipv6, captive_portal)?;
     let fallback = profile != builtin;
     let (config, upstreams) = match load(profile).await {
         Ok(config) => (config, DnsUpstreams::Profile),
@@ -279,6 +720,7 @@ pub async fn load_stripped_config(
     config_path: &str,
     upstreams: DnsUpstreams,
     ipv6: bool,
+    captive_portal: &CaptivePortalPolicy,
 ) -> Result<Loaded<Config>> {
     let original = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config from {config_path}"))?;
@@ -297,9 +739,11 @@ pub async fn load_stripped_config(
         })
     };
     match upstreams {
-        DnsUpstreams::Profile => load_with_dns_fallback(&original, ipv6, load).await,
+        DnsUpstreams::Profile => {
+            load_with_dns_fallback_with_policy(&original, ipv6, captive_portal, load).await
+        }
         DnsUpstreams::Builtin => {
-            let (stripped, profile_dns) = strip(&original, upstreams, ipv6)?;
+            let (stripped, profile_dns) = strip(&original, upstreams, ipv6, captive_portal)?;
             Ok(Loaded {
                 config: load(stripped).await?,
                 profile_dns,
@@ -339,8 +783,8 @@ mod tests {
         doc["dns"].as_mapping().cloned().expect("dns block")
     }
 
-    fn list(items: &[&str]) -> serde_yaml::Value {
-        serde_yaml::Value::Sequence(items.iter().map(|&s| s.into()).collect())
+    fn list<S: AsRef<str>>(items: &[S]) -> serde_yaml::Value {
+        serde_yaml::Value::Sequence(items.iter().map(|s| s.as_ref().into()).collect())
     }
 
     const PROFILE: &str = "\
@@ -360,6 +804,20 @@ rules:
   - MATCH,DIRECT
 ";
 
+    fn captive_portal_patterns() -> Vec<String> {
+        CAPTIVE_PORTAL_DOMAINS
+            .iter()
+            .map(CaptivePortalDomain::dns_pattern)
+            .collect()
+    }
+
+    fn captive_portal_rules() -> Vec<String> {
+        CAPTIVE_PORTAL_DOMAINS
+            .iter()
+            .map(CaptivePortalDomain::direct_rule)
+            .collect()
+    }
+
     #[test]
     fn profile_keeps_its_upstreams_on_pinned_plumbing() {
         let stripped = strip_and_inject(PROFILE, DnsUpstreams::Profile, false).unwrap();
@@ -371,12 +829,23 @@ rules:
         assert_eq!(dns["nameserver"], list(&["tls://dns.alidns.com"]));
         assert_eq!(dns["default-nameserver"], list(&["223.5.5.5"]));
         assert_eq!(dns["fallback"], list(&["tls://8.8.8.8"]));
-        assert_eq!(dns["fake-ip-filter"], list(&["*.local"]));
+        let mut expected_filter = vec!["*.local".to_string()];
+        expected_filter.extend(captive_portal_patterns());
+        assert_eq!(dns["fake-ip-filter"], list(&expected_filter));
+        let policy = dns["nameserver-policy"]
+            .as_mapping()
+            .expect("nameserver-policy mapping");
+        for pat in captive_portal_patterns() {
+            assert_eq!(policy[pat.as_str()], serde_yaml::Value::from("system"));
+        }
 
         let doc: serde_yaml::Value = serde_yaml::from_str(&stripped).unwrap();
         assert!(doc.get("mixed-port").is_none());
         assert!(doc.get("external-controller").is_none());
         assert_eq!(doc["mode"], serde_yaml::Value::from("rule"));
+        let mut expected_rules = captive_portal_rules();
+        expected_rules.push("MATCH,DIRECT".to_string());
+        assert_eq!(doc["rules"], list(&expected_rules));
     }
 
     #[test]
@@ -408,7 +877,9 @@ rules:
             )
             .unwrap(),
         );
-        assert_eq!(dns["fake-ip-filter"], list(&["*.lan"]));
+        let mut expected_filter = vec!["*.lan".to_string()];
+        expected_filter.extend(captive_portal_patterns());
+        assert_eq!(dns["fake-ip-filter"], list(&expected_filter));
     }
 
     #[test]
@@ -423,11 +894,20 @@ rules:
                 "enhanced-mode",
                 "fake-ip-range",
                 "nameserver",
-                "default-nameserver"
+                "default-nameserver",
+                "fake-ip-filter",
+                "nameserver-policy",
             ]
         );
         assert_eq!(dns["nameserver"], list(BUILTIN_NAMESERVERS));
         assert_eq!(dns["default-nameserver"], list(BUILTIN_NAMESERVERS));
+        assert_eq!(dns["fake-ip-filter"], list(&captive_portal_patterns()));
+        let policy = dns["nameserver-policy"]
+            .as_mapping()
+            .expect("nameserver-policy mapping");
+        for pat in captive_portal_patterns() {
+            assert_eq!(policy[pat.as_str()], serde_yaml::Value::from("system"));
+        }
     }
 
     #[test]
@@ -550,7 +1030,9 @@ rules:
         .unwrap();
         let dns = dns_of(&loaded.config);
         assert_eq!(dns["nameserver"], list(BUILTIN_NAMESERVERS));
-        assert!(dns.get("fake-ip-filter").is_none());
+        // Profile's own `*.local` is dropped on fallback while built-in
+        // captive-portal exemptions stay active.
+        assert_eq!(dns["fake-ip-filter"], list(&captive_portal_patterns()));
         assert_eq!(loaded.upstreams, DnsUpstreams::Builtin);
         // Kept for a later switch back to it.
         let profile_dns = loaded.profile_dns.expect("the profile's dns block");
@@ -586,6 +1068,349 @@ rules:
             .await;
         assert_eq!(loaded.unwrap_err().to_string(), "bad proxies");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn captive_portal_domain_matching_handles_subdomains_and_exact_hosts() {
+        let policy = CaptivePortalPolicy::default();
+        for matched in [
+            "wiwide.com",
+            "wiwide.com.",
+            "WIPORTAL.WIWIDE.COM",
+            "a.b.wiwide.net",
+            "wiwide.net",
+            "auth.wis.ruijie.com.cn",
+            "AUTH.WIS.RUIJIE.COM.CN.",
+            "wifi.vivo.com.cn",
+            "wifi.vivo.com",
+            "connectivitycheck.vivo.com.cn",
+            "conn1.oppomobile.com",
+            "conn2.oppomobile.com",
+            "conn1.coloros.com",
+            "conn2.coloros.com",
+            "conn3.coloros.com",
+            "conn4.coloros.com",
+            "conn5.coloros.com",
+            "connect.rom.miui.com",
+            "connectivitycheck.platform.hicloud.com",
+            "connectivitycheck.platform.hihonorcloud.com",
+            "connectivity.samsung.com.cn",
+            "captive.apple.com",
+        ] {
+            assert!(policy.matches_host(matched), "should match {matched}");
+        }
+        for unmatched in [
+            "evilwiwide.com",
+            "wiwide.com.evil.test",
+            "other.wis.ruijie.com.cn",
+            "sub.auth.wis.ruijie.com.cn",
+            "ruijie.com.cn",
+            "sub.connect.rom.miui.com",
+            "sub.wifi.vivo.com.cn",
+            "sub.connectivitycheck.vivo.com.cn",
+            "sub.conn1.coloros.com",
+            "sub.captive.apple.com",
+            "connectivitycheck.gstatic.com",
+            "clients3.google.com",
+            "www.google.com",
+            "www.gstatic.com",
+            "example.com",
+        ] {
+            assert!(
+                !policy.matches_host(unmatched),
+                "must not match {unmatched}"
+            );
+        }
+    }
+
+    #[test]
+    fn captive_portal_parse_rule_supports_domains_wildcards_urls_and_clash_rules() {
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("portal.hotel.cn").map(|d| d.dns_pattern()),
+            Some("portal.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("+.hotel.cn").map(|d| d.dns_pattern()),
+            Some("+.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("*.hotel.cn").map(|d| d.dns_pattern()),
+            Some("+.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule(".hotel.cn").map(|d| d.dns_pattern()),
+            Some("+.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("http://Auth.Hotel.CN:8080/login?x=1")
+                .map(|d| d.dns_pattern()),
+            Some("auth.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("DOMAIN,Auth.Hotel.CN,DIRECT").map(|d| d.direct_rule()),
+            Some("DOMAIN,auth.hotel.cn,DIRECT".to_string())
+        );
+        assert_eq!(
+            CaptivePortalDomain::parse_rule("DOMAIN-SUFFIX,Hotel.CN,DIRECT")
+                .map(|d| d.direct_rule()),
+            Some("DOMAIN-SUFFIX,hotel.cn,DIRECT".to_string())
+        );
+        for invalid in [
+            "",
+            "   ",
+            "localhost",
+            "10.0.0.1",
+            "192.168.1.1",
+            "+.",
+            "*.invalid_host.com",
+            "-bad.example.com",
+            "bad-.example.com",
+            "IP-CIDR,10.0.0.0/8,DIRECT",
+            "DOMAIN-KEYWORD,portal,DIRECT",
+            "http://10.0.0.1/login",
+        ] {
+            assert_eq!(
+                CaptivePortalDomain::parse_rule(invalid),
+                None,
+                "must reject {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_captive_portal_policy_injects_nothing() {
+        let yaml = "\
+dns:
+  nameserver: [223.5.5.5]
+  direct-nameserver: [223.5.5.5]
+  fake-ip-filter: ['*.local']
+rules:
+  - MATCH,REJECT
+";
+        let stripped = strip_and_inject_with_policy(
+            yaml,
+            DnsUpstreams::Profile,
+            false,
+            &CaptivePortalPolicy::disabled(),
+        )
+        .unwrap();
+        let dns = dns_of(&stripped);
+        assert_eq!(dns["fake-ip-filter"], list(&["*.local"]));
+        assert!(dns.get("nameserver-policy").is_none());
+        assert!(dns.get("direct-nameserver-follow-policy").is_none());
+        let doc: serde_yaml::Value = serde_yaml::from_str(&stripped).unwrap();
+        assert_eq!(doc["rules"], list(&["MATCH,REJECT"]));
+        assert!(!CaptivePortalPolicy::disabled().matches_host("wiportal.wiwide.com"));
+    }
+
+    #[test]
+    fn captive_portal_dns_prepends_policy_respects_overrides_and_whitelist_mode() {
+        let yaml = "\
+dns:
+  nameserver: [https://dns.alidns.com/dns-query]
+  direct-nameserver: [223.5.5.5]
+  fake-ip-filter-mode: whitelist
+  fake-ip-filter: ['+.example.com']
+  nameserver-policy:
+    'geosite:cn': '223.5.5.5'
+    '*.wiwide.com': '114.114.114.114'
+rules:
+  - DOMAIN-SUFFIX,wiwide.com,DIRECT
+  - MATCH,REJECT
+";
+        let stripped = strip_and_inject(yaml, DnsUpstreams::Profile, false).unwrap();
+        let dns = dns_of(&stripped);
+
+        // Whitelist mode: never add captive portals to fake-ip-filter (that
+        // would force Fake-IP onto them).
+        assert_eq!(dns["fake-ip-filter"], list(&["+.example.com"]));
+
+        // Policy keys not overridden by the user are prepended ahead of broad
+        // matcher arms like `geosite:cn`, while the user's explicit
+        // `*.wiwide.com` entry is preserved untouched.
+        let policy = dns["nameserver-policy"].as_mapping().unwrap();
+        let keys: Vec<String> = policy
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let mut expected_keys: Vec<String> = captive_portal_patterns()
+            .into_iter()
+            .filter(|p| p != "+.wiwide.com")
+            .collect();
+        expected_keys.push("geosite:cn".to_string());
+        expected_keys.push("*.wiwide.com".to_string());
+        assert_eq!(keys, expected_keys);
+        for pat in captive_portal_patterns()
+            .into_iter()
+            .filter(|p| p != "+.wiwide.com")
+        {
+            assert_eq!(policy[pat.as_str()], serde_yaml::Value::from("system"));
+        }
+        assert_eq!(
+            policy["*.wiwide.com"],
+            serde_yaml::Value::from("114.114.114.114")
+        );
+        assert_eq!(
+            dns["direct-nameserver-follow-policy"],
+            serde_yaml::Value::Bool(true)
+        );
+
+        // Existing `DOMAIN-SUFFIX,wiwide.com,DIRECT` is not duplicated.
+        let doc: serde_yaml::Value = serde_yaml::from_str(&stripped).unwrap();
+        let mut expected_rules: Vec<String> = captive_portal_rules()
+            .into_iter()
+            .filter(|r| r != "DOMAIN-SUFFIX,wiwide.com,DIRECT")
+            .collect();
+        expected_rules.push("DOMAIN-SUFFIX,wiwide.com,DIRECT".to_string());
+        expected_rules.push("MATCH,REJECT".to_string());
+        assert_eq!(doc["rules"], list(&expected_rules));
+    }
+
+    #[test]
+    fn explicit_direct_nameserver_follow_policy_false_is_preserved() {
+        let yaml = "\
+dns:
+  nameserver: [223.5.5.5]
+  direct-nameserver: [223.5.5.5]
+  direct-nameserver-follow-policy: false
+";
+        let dns = dns_of(&strip_and_inject(yaml, DnsUpstreams::Profile, false).unwrap());
+        assert_eq!(
+            dns["direct-nameserver-follow-policy"],
+            serde_yaml::Value::Bool(false)
+        );
+    }
+
+    async fn mock_a_nameserver(ipv4: [u8; 4]) -> std::net::SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
+                if n < 12 {
+                    continue;
+                }
+                let mut pos = 12;
+                while pos < n {
+                    let len = usize::from(buf[pos]);
+                    pos += 1;
+                    if len == 0 {
+                        break;
+                    }
+                    pos += len;
+                }
+                let end = pos + 4;
+                if end > n {
+                    continue;
+                }
+                let mut reply = buf[..end].to_vec();
+                reply[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+                reply[6..12].copy_from_slice(&[0, 1, 0, 0, 0, 0]);
+                // Pointer to qname (0xc00c), TYPE A (1), CLASS IN (1), TTL 60, RDLEN 4
+                reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                reply.extend_from_slice(&ipv4);
+                let _ = socket.send_to(&reply, peer).await;
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn captive_portal_domains_resolve_via_system_dns_and_route_direct() {
+        let _serial = crate::test_support::SERIAL.lock();
+        struct ResetSystemDns;
+        impl Drop for ResetSystemDns {
+            fn drop(&mut self) {
+                meow_dns::update_system_nameservers(None);
+            }
+        }
+        let _reset = ResetSystemDns;
+
+        crate::get_runtime().block_on(async {
+            let portal_ip = [10, 66, 77, 88];
+            let system_dns = mock_a_nameserver(portal_ip).await;
+            meow_dns::update_system_nameservers(Some(vec![system_dns]));
+
+            let custom = CaptivePortalPolicy::new(
+                true,
+                &[
+                    "http://login.airport.cn/portal".to_string(),
+                    "DOMAIN-SUFFIX,campus.edu.cn,DIRECT".to_string(),
+                    "+.wiwide.com".to_string(), // duplicate of built-in, deduplicated
+                ],
+            );
+            assert_eq!(custom.domains().len(), CAPTIVE_PORTAL_DOMAINS.len() + 2);
+
+            let stripped = strip_and_inject_with_policy(
+                "mode: rule\nrules:\n  - MATCH,REJECT\n",
+                DnsUpstreams::Builtin,
+                false,
+                &custom,
+            )
+            .unwrap();
+            let config = meow_config::load_config_from_str(&stripped).await.unwrap();
+            let resolver = &config.dns.resolver;
+
+            let test_hosts = [
+                "wiportal.wiwide.com",
+                "portal.wiwide.net",
+                "auth.wis.ruijie.com.cn",
+                "wifi.vivo.com.cn",
+                "wifi.vivo.com",
+                "connectivitycheck.vivo.com.cn",
+                "conn1.oppomobile.com",
+                "conn2.oppomobile.com",
+                "conn1.coloros.com",
+                "conn5.coloros.com",
+                "connect.rom.miui.com",
+                "connectivitycheck.platform.hicloud.com",
+                "connectivitycheck.platform.hihonorcloud.com",
+                "connectivity.samsung.com.cn",
+                "captive.apple.com",
+                "login.airport.cn",
+                "auth.campus.edu.cn",
+            ];
+
+            for host in test_hosts {
+                let ip = resolver
+                    .lookup_ipv4(host)
+                    .await
+                    .unwrap_or_else(|| panic!("{host} should resolve via system DNS"));
+                assert!(
+                    !resolver.is_fake_ip(ip),
+                    "{host} must bypass Fake-IP, got {ip}"
+                );
+                assert_eq!(ip, std::net::IpAddr::from(portal_ip));
+                assert_eq!(resolver.reverse_lookup(ip).as_deref(), Some(host));
+            }
+
+            // Ordinary domains still receive Fake-IPs from 28.0.0.0/8.
+            let fake = resolver.lookup_ipv4("ordinary.example").await.unwrap();
+            assert!(resolver.is_fake_ip(fake));
+
+            // Top-of-list rules route all captive-portal hosts to DIRECT ahead of MATCH,REJECT.
+            let tunnel = Tunnel::new_with_slot(std::sync::Arc::clone(&config.dns.resolver_slot));
+            tunnel.update_routing(
+                config.proxies,
+                config.rules,
+                config.sub_rules,
+                config.dialer_registry,
+            );
+            for host in test_hosts {
+                let mut md = meow_common::Metadata {
+                    host: host.into(),
+                    dst_port: 80,
+                    ..Default::default()
+                };
+                let target = tunnel
+                    .inner()
+                    .resolve_proxy_flow(&mut md)
+                    .await
+                    .expect("rule resolves");
+                assert_eq!(target.adapter.name(), "DIRECT", "{host} must route DIRECT");
+            }
+        });
     }
 }
 

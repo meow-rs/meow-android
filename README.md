@@ -85,7 +85,7 @@ Network
 
 ### Prerequisites
 
-- Android SDK (API 36) with NDK 27.0.12077973 (AGP 8.13's default `ndkVersion`)
+- Android SDK (API 36) with NDK 30.0.16248370 (r30)
 - Rust toolchain with Android targets:
   ```
   rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
