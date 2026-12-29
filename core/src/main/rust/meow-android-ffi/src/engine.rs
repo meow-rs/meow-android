@@ -40,6 +40,7 @@ pub fn tunnel() -> Option<Tunnel> {
 pub(crate) const BUILTIN_NAMESERVERS: &[&str] = &["tcp://119.29.29.29", "tcp://223.5.5.5"];
 
 use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Public Wi-Fi captive-portal or connectivity-check domain that must bypass
 /// Fake-IP, resolve via the physical network's DHCP/system DNS (public
@@ -49,6 +50,276 @@ use std::borrow::Cow;
 pub(crate) struct CaptivePortalDomain {
     pub(crate) domain: Cow<'static, str>,
     pub(crate) include_subdomains: bool,
+}
+
+/// Public Wi-Fi captive-portal IP or CIDR (e.g. WiFiDog / Ruijie virtual
+/// gateway `1.2.3.4/32`) that must connect `DIRECT` directly without DNS
+/// involvement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptivePortalIpCidr {
+    V4(Ipv4Addr, u8),
+    V6(Ipv6Addr, u8),
+}
+
+impl CaptivePortalIpCidr {
+    pub(crate) const fn v4(octets: [u8; 4], prefix: u8) -> Self {
+        let bits = u32::from_be_bytes(octets);
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        let [a, b, c, d] = (bits & mask).to_be_bytes();
+        Self::V4(Ipv4Addr::new(a, b, c, d), prefix)
+    }
+
+    pub(crate) fn from_v4(ip: Ipv4Addr, prefix: u8) -> Option<Self> {
+        if prefix == 0 || prefix > 32 {
+            return None;
+        }
+        let mask = u32::MAX << (32 - prefix);
+        let masked = Ipv4Addr::from(u32::from(ip) & mask);
+        if masked.octets()[0] == 0
+            || masked.is_loopback()
+            || masked.is_multicast()
+            || masked.is_broadcast()
+        {
+            return None;
+        }
+        Some(Self::V4(masked, prefix))
+    }
+
+    pub(crate) fn from_v6(ip: Ipv6Addr, prefix: u8) -> Option<Self> {
+        if prefix == 0 || prefix > 128 {
+            return None;
+        }
+        let mask = u128::MAX << (128 - prefix);
+        let masked = Ipv6Addr::from(u128::from(ip) & mask);
+        if masked.is_unspecified() || masked.is_loopback() || masked.is_multicast() {
+            return None;
+        }
+        Some(Self::V6(masked, prefix))
+    }
+
+    pub(crate) fn parse_cidr(raw: &str, allow_v4: bool, allow_v6: bool) -> Option<Self> {
+        let trimmed = raw.trim();
+        let (addr_str, prefix_str) = match trimmed.split_once('/') {
+            Some((addr, prefix)) => (addr.trim(), Some(prefix.trim())),
+            None => (trimmed, None),
+        };
+        if allow_v4 && !addr_str.contains(':') {
+            if let Ok(ip) = addr_str.parse::<Ipv4Addr>() {
+                let prefix = match prefix_str {
+                    Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                        p.parse::<u8>().ok()?
+                    }
+                    Some(_) => return None,
+                    None => 32,
+                };
+                return Self::from_v4(ip, prefix);
+            }
+        }
+        if allow_v6 && addr_str.contains(':') && !addr_str.contains('.') {
+            if let Ok(ip) = addr_str.parse::<Ipv6Addr>() {
+                let prefix = match prefix_str {
+                    Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                        p.parse::<u8>().ok()?
+                    }
+                    Some(_) => return None,
+                    None => 128,
+                };
+                return Self::from_v6(ip, prefix);
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn canonical(&self) -> String {
+        match *self {
+            Self::V4(ip, prefix) => format!("{ip}/{prefix}"),
+            Self::V6(ip, prefix) => format!("{ip}/{prefix}"),
+        }
+    }
+
+    pub(crate) fn direct_rule(&self) -> String {
+        match *self {
+            Self::V4(ip, prefix) => format!("IP-CIDR,{ip}/{prefix},DIRECT,no-resolve"),
+            Self::V6(ip, prefix) => format!("IP-CIDR6,{ip}/{prefix},DIRECT,no-resolve"),
+        }
+    }
+
+    pub(crate) fn contains(&self, ip: IpAddr) -> bool {
+        match (*self, ip.to_canonical()) {
+            (Self::V4(net, prefix), IpAddr::V4(addr)) => {
+                let mask = u32::MAX << (32 - prefix);
+                (u32::from(addr) & mask) == u32::from(net)
+            }
+            (Self::V6(net, prefix), IpAddr::V6(addr)) => {
+                let mask = u128::MAX << (128 - prefix);
+                (u128::from(addr) & mask) == u128::from(net)
+            }
+            _ => false,
+        }
+    }
+
+    fn matches_rule(&self, raw: &str) -> bool {
+        let mut parts = raw.split(',');
+        let Some(kind) = parts.next().map(str::trim) else {
+            return false;
+        };
+        let Some(payload) = parts.next().map(str::trim) else {
+            return false;
+        };
+        match *self {
+            Self::V4(_, _) if kind.eq_ignore_ascii_case("IP-CIDR") => {
+                Self::parse_cidr(payload, true, false) == Some(*self)
+            }
+            Self::V6(_, _) if kind.eq_ignore_ascii_case("IP-CIDR6") => {
+                Self::parse_cidr(payload, false, true) == Some(*self)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A parsed captive-portal bypass rule: either a domain (exact or suffix) or an
+/// IP / CIDR gateway entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CaptivePortalRule {
+    Domain(CaptivePortalDomain),
+    IpCidr(CaptivePortalIpCidr),
+}
+
+impl CaptivePortalRule {
+    /// Parses a user-supplied captive-portal rule into a canonical entry.
+    /// Accepts:
+    /// - Exact host: `auth.wis.ruijie.com.cn` or `auth.wis.ruijie.com.cn:8080`
+    /// - Suffix wildcard: `+.wiwide.com`, `*.wiwide.com`, `.wiwide.com`
+    /// - IP / CIDR: `1.2.3.4`, `1.2.3.4:2060`, `1.2.3.4/32`, `10.10.0.0/16`,
+    ///   `fd00::1`, `[fd00::1]:2060`, `fd00::/8`
+    /// - Clash rule syntax: `DOMAIN,host[,DIRECT]`, `DOMAIN-SUFFIX,host[,DIRECT]`,
+    ///   `IP-CIDR,cidr[,DIRECT[,no-resolve]]`, `IP-CIDR6,cidr[,DIRECT[,no-resolve]]`
+    /// - HTTP(S) URL: `http://auth.wis.ruijie.com.cn/path`,
+    ///   `http://1.2.3.4:2060/wifidog/auth?token=...`
+    pub(crate) fn parse_rule(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((kind, rest)) = trimmed.split_once(',') {
+            let kind = kind.trim();
+            let payload = rest.split(',').next()?.trim();
+            return if kind.eq_ignore_ascii_case("DOMAIN") {
+                Some(Self::Domain(CaptivePortalDomain {
+                    domain: Cow::Owned(normalize_domain_host(payload)?),
+                    include_subdomains: false,
+                }))
+            } else if kind.eq_ignore_ascii_case("DOMAIN-SUFFIX") {
+                Some(Self::Domain(CaptivePortalDomain {
+                    domain: Cow::Owned(normalize_domain_host(payload)?),
+                    include_subdomains: true,
+                }))
+            } else if kind.eq_ignore_ascii_case("IP-CIDR") {
+                Some(Self::IpCidr(CaptivePortalIpCidr::parse_cidr(
+                    payload, true, false,
+                )?))
+            } else if kind.eq_ignore_ascii_case("IP-CIDR6") {
+                Some(Self::IpCidr(CaptivePortalIpCidr::parse_cidr(
+                    payload, false, true,
+                )?))
+            } else {
+                None
+            };
+        }
+
+        if let Some(after_scheme) = strip_http_scheme(trimmed) {
+            let authority = after_scheme
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            let host_port = authority.rsplit('@').next().unwrap_or(authority);
+            let host = strip_optional_port(host_port)?;
+            return parse_host_or_ip(host);
+        }
+
+        if let Some(rest) = trimmed
+            .strip_prefix("+.")
+            .or_else(|| trimmed.strip_prefix("*."))
+            .or_else(|| trimmed.strip_prefix('.'))
+        {
+            return Some(Self::Domain(CaptivePortalDomain {
+                domain: Cow::Owned(normalize_domain_host(rest)?),
+                include_subdomains: true,
+            }));
+        }
+
+        if trimmed.contains('/') {
+            return Some(Self::IpCidr(CaptivePortalIpCidr::parse_cidr(
+                trimmed, true, true,
+            )?));
+        }
+
+        let host = strip_optional_port(trimmed)?;
+        parse_host_or_ip(host)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn canonical(&self) -> String {
+        match self {
+            Self::Domain(d) => d.dns_pattern(),
+            Self::IpCidr(cidr) => cidr.canonical(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn direct_rule(&self) -> String {
+        match self {
+            Self::Domain(d) => d.direct_rule(),
+            Self::IpCidr(cidr) => cidr.direct_rule(),
+        }
+    }
+}
+
+fn parse_host_or_ip(host: &str) -> Option<CaptivePortalRule> {
+    if let Some(cidr) = CaptivePortalIpCidr::parse_cidr(host, true, true) {
+        return Some(CaptivePortalRule::IpCidr(cidr));
+    }
+    let normalized = normalize_domain_host(host)?;
+    Some(CaptivePortalRule::Domain(CaptivePortalDomain {
+        domain: Cow::Owned(normalized),
+        include_subdomains: false,
+    }))
+}
+
+fn strip_optional_port(raw: &str) -> Option<&str> {
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        if !host.contains(':') {
+            return None;
+        }
+        if after.is_empty() {
+            return Some(host);
+        }
+        let port = after.strip_prefix(':')?;
+        validate_port(port)?;
+        return Some(host);
+    }
+    // Single colon => host:port (bare IPv6 has >= 2 colons and no port).
+    if let Some((host, port)) = raw.split_once(':') {
+        if !port.contains(':') {
+            validate_port(port)?;
+            return Some(host);
+        }
+    }
+    Some(raw)
+}
+
+fn validate_port(raw: &str) -> Option<u16> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok().filter(|&p| p > 0)
 }
 
 impl CaptivePortalDomain {
@@ -64,54 +335,6 @@ impl CaptivePortalDomain {
             domain: Cow::Borrowed(domain),
             include_subdomains: true,
         }
-    }
-
-    /// Parses a user-supplied captive-portal rule into a canonical entry.
-    /// Accepts:
-    /// - Exact host: `auth.wis.ruijie.com.cn`
-    /// - Suffix wildcard: `+.wiwide.com`, `*.wiwide.com`, `.wiwide.com`
-    /// - Clash rule syntax: `DOMAIN,host[,DIRECT]` / `DOMAIN-SUFFIX,host[,DIRECT]`
-    /// - HTTP(S) URL: `http://auth.wis.ruijie.com.cn/path`
-    pub(crate) fn parse_rule(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (candidate, include_subdomains) = if let Some((kind, rest)) = trimmed.split_once(',') {
-            let kind = kind.trim();
-            let payload = rest.split(',').next()?.trim();
-            if kind.eq_ignore_ascii_case("DOMAIN") {
-                (payload, false)
-            } else if kind.eq_ignore_ascii_case("DOMAIN-SUFFIX") {
-                (payload, true)
-            } else {
-                return None;
-            }
-        } else if let Some(after_scheme) = strip_http_scheme(trimmed) {
-            let authority = after_scheme
-                .split(['/', '?', '#'])
-                .next()
-                .unwrap_or_default();
-            let host_port = authority.rsplit('@').next().unwrap_or(authority);
-            let host = host_port
-                .split_once(':')
-                .map_or(host_port, |(host, _)| host);
-            (host, false)
-        } else if let Some(rest) = trimmed
-            .strip_prefix("+.")
-            .or_else(|| trimmed.strip_prefix("*."))
-            .or_else(|| trimmed.strip_prefix('.'))
-        {
-            (rest, true)
-        } else {
-            (trimmed, false)
-        };
-
-        let normalized = normalize_domain_host(candidate)?;
-        Some(Self {
-            domain: Cow::Owned(normalized),
-            include_subdomains,
-        })
     }
 
     pub(crate) fn dns_pattern(&self) -> String {
@@ -195,7 +418,7 @@ fn normalize_domain_host(raw: &str) -> Option<String> {
     if host.is_empty() || host.len() > 253 || !host.contains('.') {
         return None;
     }
-    if host.parse::<std::net::IpAddr>().is_ok() {
+    if host.parse::<IpAddr>().is_ok() {
         return None;
     }
     let mut last_label = "";
@@ -265,13 +488,22 @@ pub(crate) const CAPTIVE_PORTAL_DOMAINS: &[CaptivePortalDomain] = &[
     CaptivePortalDomain::exact("captive.apple.com"),
 ];
 
+/// Built-in virtual captive-portal gateway IPs that are public IP literals
+/// intercepted locally by the Wi-Fi AP/AC (so they miss both domain rules and
+/// RFC 1918 / GEOIP,CN rules):
+/// - `1.2.3.4/32`: WiFiDog / Ruijie / commercial mall gateway callback address
+///   (e.g. `http://1.2.3.4:2060/wifidog/auth?token=...`).
+pub(crate) const CAPTIVE_PORTAL_IP_CIDRS: &[CaptivePortalIpCidr] =
+    &[CaptivePortalIpCidr::v4([1, 2, 3, 4], 32)];
+
 /// Effective captive-portal bypass configuration for an engine session:
-/// on by default with [`CAPTIVE_PORTAL_DOMAINS`], optionally extended with
-/// user-configured custom rules.
+/// on by default with [`CAPTIVE_PORTAL_DOMAINS`] and [`CAPTIVE_PORTAL_IP_CIDRS`],
+/// optionally extended with user-configured custom domain or IP/CIDR rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptivePortalPolicy {
     enabled: bool,
     domains: Vec<CaptivePortalDomain>,
+    ip_cidrs: Vec<CaptivePortalIpCidr>,
 }
 
 impl Default for CaptivePortalPolicy {
@@ -286,21 +518,32 @@ impl CaptivePortalPolicy {
             return Self::disabled();
         }
         let mut domains: Vec<CaptivePortalDomain> = CAPTIVE_PORTAL_DOMAINS.to_vec();
+        let mut ip_cidrs: Vec<CaptivePortalIpCidr> = CAPTIVE_PORTAL_IP_CIDRS.to_vec();
         for raw in custom_rules {
-            let Some(parsed) = CaptivePortalDomain::parse_rule(raw) else {
+            let Some(parsed) = CaptivePortalRule::parse_rule(raw) else {
                 continue;
             };
-            let duplicate = domains.iter().any(|existing| {
-                existing.include_subdomains == parsed.include_subdomains
-                    && existing.domain.eq_ignore_ascii_case(parsed.domain.as_ref())
-            });
-            if !duplicate {
-                domains.push(parsed);
+            match parsed {
+                CaptivePortalRule::Domain(entry) => {
+                    let duplicate = domains.iter().any(|existing| {
+                        existing.include_subdomains == entry.include_subdomains
+                            && existing.domain.eq_ignore_ascii_case(entry.domain.as_ref())
+                    });
+                    if !duplicate {
+                        domains.push(entry);
+                    }
+                }
+                CaptivePortalRule::IpCidr(cidr) => {
+                    if !ip_cidrs.contains(&cidr) {
+                        ip_cidrs.push(cidr);
+                    }
+                }
             }
         }
         Self {
             enabled: true,
             domains,
+            ip_cidrs,
         }
     }
 
@@ -308,6 +551,7 @@ impl CaptivePortalPolicy {
         Self {
             enabled: false,
             domains: Vec::new(),
+            ip_cidrs: Vec::new(),
         }
     }
 
@@ -319,8 +563,16 @@ impl CaptivePortalPolicy {
         &self.domains
     }
 
+    pub(crate) fn ip_cidrs(&self) -> &[CaptivePortalIpCidr] {
+        &self.ip_cidrs
+    }
+
     pub(crate) fn matches_host(&self, host: &str) -> bool {
         self.enabled && self.domains.iter().any(|entry| entry.matches_host(host))
+    }
+
+    pub(crate) fn matches_ip(&self, ip: IpAddr) -> bool {
+        self.enabled && self.ip_cidrs.iter().any(|cidr| cidr.contains(ip))
     }
 }
 
@@ -472,15 +724,17 @@ fn inject_captive_portal_dns(dns: &mut serde_yaml::Mapping, captive_portal: &Cap
     }
 }
 
-/// Prepends `DIRECT` rules for captive-portal domains at the top of `rules:`
-/// so broad `MATCH` / `RULE-SET` rules never send pre-auth Wi-Fi portal
-/// traffic through a proxy. Skips any domain the profile already names.
+/// Prepends `DIRECT` rules for captive-portal domains and IP/CIDR gateways at
+/// the top of `rules:` so broad `MATCH` / `RULE-SET` rules never send pre-auth
+/// Wi-Fi portal traffic through a proxy. Skips any domain or CIDR the profile
+/// already names.
 fn prepend_captive_portal_rules(
     doc: &mut serde_yaml::Mapping,
     captive_portal: &CaptivePortalPolicy,
 ) {
     let domains = captive_portal.domains();
-    if !captive_portal.is_enabled() || domains.is_empty() {
+    let ip_cidrs = captive_portal.ip_cidrs();
+    if !captive_portal.is_enabled() || (domains.is_empty() && ip_cidrs.is_empty()) {
         return;
     }
     let Some(serde_yaml::Value::Sequence(rules)) = doc.get_mut("rules") else {
@@ -493,6 +747,14 @@ fn prepend_captive_portal_rules(
             .any(|v| v.as_str().is_some_and(|s| entry.matches_rule(s)));
         if !exists {
             prefix.push(serde_yaml::Value::String(entry.direct_rule()));
+        }
+    }
+    for cidr in ip_cidrs {
+        let exists = rules
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| cidr.matches_rule(s)));
+        if !exists {
+            prefix.push(serde_yaml::Value::String(cidr.direct_rule()));
         }
     }
     if !prefix.is_empty() {
@@ -802,6 +1064,11 @@ rules:
         CAPTIVE_PORTAL_DOMAINS
             .iter()
             .map(CaptivePortalDomain::direct_rule)
+            .chain(
+                CAPTIVE_PORTAL_IP_CIDRS
+                    .iter()
+                    .map(CaptivePortalIpCidr::direct_rule),
+            )
             .collect()
     }
 
@@ -1111,53 +1378,124 @@ rules:
     }
 
     #[test]
-    fn captive_portal_parse_rule_supports_domains_wildcards_urls_and_clash_rules() {
+    fn captive_portal_parse_rule_supports_domains_ips_cidrs_urls_and_clash_rules() {
         assert_eq!(
-            CaptivePortalDomain::parse_rule("portal.hotel.cn").map(|d| d.dns_pattern()),
+            CaptivePortalRule::parse_rule("portal.hotel.cn").map(|r| r.canonical()),
             Some("portal.hotel.cn".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule("+.hotel.cn").map(|d| d.dns_pattern()),
+            CaptivePortalRule::parse_rule("portal.hotel.cn:8080").map(|r| r.canonical()),
+            Some("portal.hotel.cn".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("+.hotel.cn").map(|r| r.canonical()),
             Some("+.hotel.cn".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule("*.hotel.cn").map(|d| d.dns_pattern()),
+            CaptivePortalRule::parse_rule("*.hotel.cn").map(|r| r.canonical()),
             Some("+.hotel.cn".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule(".hotel.cn").map(|d| d.dns_pattern()),
+            CaptivePortalRule::parse_rule(".hotel.cn").map(|r| r.canonical()),
             Some("+.hotel.cn".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule("http://Auth.Hotel.CN:8080/login?x=1")
-                .map(|d| d.dns_pattern()),
+            CaptivePortalRule::parse_rule("http://Auth.Hotel.CN:8080/login?x=1")
+                .map(|r| r.canonical()),
             Some("auth.hotel.cn".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule("DOMAIN,Auth.Hotel.CN,DIRECT").map(|d| d.direct_rule()),
+            CaptivePortalRule::parse_rule("DOMAIN,Auth.Hotel.CN,DIRECT").map(|r| r.direct_rule()),
             Some("DOMAIN,auth.hotel.cn,DIRECT".to_string())
         );
         assert_eq!(
-            CaptivePortalDomain::parse_rule("DOMAIN-SUFFIX,Hotel.CN,DIRECT")
-                .map(|d| d.direct_rule()),
+            CaptivePortalRule::parse_rule("DOMAIN-SUFFIX,Hotel.CN,DIRECT").map(|r| r.direct_rule()),
             Some("DOMAIN-SUFFIX,hotel.cn,DIRECT".to_string())
         );
+
+        // IPv4 / IPv6 / CIDR / IP:port / HTTP(S) IP URL / IP-CIDR / IP-CIDR6
+        assert_eq!(
+            CaptivePortalRule::parse_rule("1.2.3.4").map(|r| r.canonical()),
+            Some("1.2.3.4/32".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("1.2.3.4:2060").map(|r| r.canonical()),
+            Some("1.2.3.4/32".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("http://1.2.3.4:2060/wifidog/auth?token=abc")
+                .map(|r| r.canonical()),
+            Some("1.2.3.4/32".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("10.10.5.6/16").map(|r| r.canonical()),
+            Some("10.10.0.0/16".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("IP-CIDR,10.10.5.6/16,DIRECT,no-resolve")
+                .map(|r| r.direct_rule()),
+            Some("IP-CIDR,10.10.0.0/16,DIRECT,no-resolve".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("IP-CIDR,1.2.3.4,DIRECT").map(|r| r.canonical()),
+            Some("1.2.3.4/32".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("FD00:0000:0000:0000::1").map(|r| r.canonical()),
+            Some("fd00::1/128".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("[fd00::1]:2060").map(|r| r.canonical()),
+            Some("fd00::1/128".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("http://[fd00::1]:2060/wifidog/auth")
+                .map(|r| r.canonical()),
+            Some("fd00::1/128".to_string())
+        );
+        assert_eq!(
+            CaptivePortalRule::parse_rule("IP-CIDR6,fd00::1/64,DIRECT,no-resolve")
+                .map(|r| r.direct_rule()),
+            Some("IP-CIDR6,fd00::/64,DIRECT,no-resolve".to_string())
+        );
+
         for invalid in [
             "",
             "   ",
             "localhost",
-            "10.0.0.1",
-            "192.168.1.1",
             "+.",
             "*.invalid_host.com",
             "-bad.example.com",
             "bad-.example.com",
-            "IP-CIDR,10.0.0.0/8,DIRECT",
             "DOMAIN-KEYWORD,portal,DIRECT",
-            "http://10.0.0.1/login",
+            "0.0.0.0",
+            "0.0.0.0/0",
+            "0.1.2.3/32",
+            "127.0.0.1",
+            "127.1.2.3/24",
+            "224.0.0.1",
+            "255.255.255.255",
+            "1.2.3.4/0",
+            "1.2.3.4/33",
+            "1.2.3.4/+32",
+            "1.2.3.4:0",
+            "1.2.3.4:abc",
+            "999.1.1.1",
+            "::/0",
+            "::",
+            "::1",
+            "ff02::1",
+            "::ffff:1.2.3.4",
+            "fd00::1/129",
+            "[1.2.3.4]:2060",
+            "[example.com]:80",
+            "IP-CIDR,fd00::/8,DIRECT",
+            "IP-CIDR6,1.2.3.4/32,DIRECT",
+            "DOMAIN,1.2.3.4,DIRECT",
+            "DOMAIN-SUFFIX,1.2.3.4,DIRECT",
         ] {
             assert_eq!(
-                CaptivePortalDomain::parse_rule(invalid),
+                CaptivePortalRule::parse_rule(invalid),
                 None,
                 "must reject {invalid:?}"
             );
@@ -1188,6 +1526,7 @@ rules:
         let doc: serde_yaml::Value = serde_yaml::from_str(&stripped).unwrap();
         assert_eq!(doc["rules"], list(&["MATCH,REJECT"]));
         assert!(!CaptivePortalPolicy::disabled().matches_host("wiportal.wiwide.com"));
+        assert!(!CaptivePortalPolicy::disabled().matches_ip("1.2.3.4".parse().unwrap()));
     }
 
     #[test]
@@ -1203,6 +1542,7 @@ dns:
     '*.wiwide.com': '114.114.114.114'
 rules:
   - DOMAIN-SUFFIX,wiwide.com,DIRECT
+  - IP-CIDR,1.2.3.4/32,DIRECT,no-resolve
   - MATCH,REJECT
 ";
         let stripped = strip_and_inject(yaml, DnsUpstreams::Profile, false).unwrap();
@@ -1214,7 +1554,8 @@ rules:
 
         // Policy keys not overridden by the user are prepended ahead of broad
         // matcher arms like `geosite:cn`, while the user's explicit
-        // `*.wiwide.com` entry is preserved untouched.
+        // `*.wiwide.com` entry is preserved untouched. IP-CIDR entries are
+        // never injected into DNS policy.
         let policy = dns["nameserver-policy"].as_mapping().unwrap();
         let keys: Vec<String> = policy
             .keys()
@@ -1243,13 +1584,18 @@ rules:
             serde_yaml::Value::Bool(true)
         );
 
-        // Existing `DOMAIN-SUFFIX,wiwide.com,DIRECT` is not duplicated.
+        // Existing `DOMAIN-SUFFIX,wiwide.com,DIRECT` and
+        // `IP-CIDR,1.2.3.4/32,DIRECT,no-resolve` are not duplicated.
         let doc: serde_yaml::Value = serde_yaml::from_str(&stripped).unwrap();
         let mut expected_rules: Vec<String> = captive_portal_rules()
             .into_iter()
-            .filter(|r| r != "DOMAIN-SUFFIX,wiwide.com,DIRECT")
+            .filter(|r| {
+                r != "DOMAIN-SUFFIX,wiwide.com,DIRECT"
+                    && r != "IP-CIDR,1.2.3.4/32,DIRECT,no-resolve"
+            })
             .collect();
         expected_rules.push("DOMAIN-SUFFIX,wiwide.com,DIRECT".to_string());
+        expected_rules.push("IP-CIDR,1.2.3.4/32,DIRECT,no-resolve".to_string());
         expected_rules.push("MATCH,REJECT".to_string());
         assert_eq!(doc["rules"], list(&expected_rules));
     }
@@ -1325,9 +1671,13 @@ dns:
                     "http://login.airport.cn/portal".to_string(),
                     "DOMAIN-SUFFIX,campus.edu.cn,DIRECT".to_string(),
                     "+.wiwide.com".to_string(), // duplicate of built-in, deduplicated
+                    "http://1.2.3.4:2060/wifidog/auth".to_string(), // duplicate of built-in 1.2.3.4/32
+                    "10.10.5.6/16".to_string(),
+                    "IP-CIDR6,fd00::1/64,DIRECT".to_string(),
                 ],
             );
             assert_eq!(custom.domains().len(), CAPTIVE_PORTAL_DOMAINS.len() + 2);
+            assert_eq!(custom.ip_cidrs().len(), CAPTIVE_PORTAL_IP_CIDRS.len() + 2);
 
             let stripped = strip_and_inject_with_policy(
                 "mode: rule\nrules:\n  - MATCH,REJECT\n",
@@ -1376,7 +1726,8 @@ dns:
             let fake = resolver.lookup_ipv4("ordinary.example").await.unwrap();
             assert!(resolver.is_fake_ip(fake));
 
-            // Top-of-list rules route all captive-portal hosts to DIRECT ahead of MATCH,REJECT.
+            // Top-of-list rules route all captive-portal hosts and gateway IPs
+            // to DIRECT ahead of MATCH,REJECT.
             let tunnel = Tunnel::new_with_slot(std::sync::Arc::clone(&config.dns.resolver_slot));
             tunnel.update_routing(
                 config.proxies,
@@ -1397,6 +1748,41 @@ dns:
                     .expect("rule resolves");
                 assert_eq!(target.adapter.name(), "DIRECT", "{host} must route DIRECT");
             }
+
+            for (ip_str, port) in [
+                ("1.2.3.4", 2060),
+                ("10.10.99.42", 80),
+                ("fd00::dead:beef", 8080),
+            ] {
+                let mut md = meow_common::Metadata {
+                    dst_ip: Some(ip_str.parse().unwrap()),
+                    dst_port: port,
+                    ..Default::default()
+                };
+                let target = tunnel
+                    .inner()
+                    .resolve_proxy_flow(&mut md)
+                    .await
+                    .expect("ip rule resolves");
+                assert_eq!(
+                    target.adapter.name(),
+                    "DIRECT",
+                    "{ip_str}:{port} must route DIRECT"
+                );
+            }
+
+            // Unlisted public IPs still fall through to MATCH,REJECT.
+            let mut unlisted = meow_common::Metadata {
+                dst_ip: Some("1.2.3.5".parse().unwrap()),
+                dst_port: 2060,
+                ..Default::default()
+            };
+            let target = tunnel
+                .inner()
+                .resolve_proxy_flow(&mut unlisted)
+                .await
+                .expect("fallback rule resolves");
+            assert_eq!(target.adapter.name(), "REJECT");
         });
     }
 }

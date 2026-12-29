@@ -248,11 +248,11 @@
     <string name="settings_captive_portal_summary_off">غیرفعال</string>
     <string name="settings_captive_portal_enable">فعال کردن دور زدن</string>
     <string name="settings_captive_portal_desc">صفحات ورود Wi-Fi عمومی و بررسی‌های شبکه را با استفاده از DNS شبکه Wi-Fi از VPN و Fake-IP مستثنا می‌کند. برای اعمال، دوباره وصل شوید.</string>
-    <string name="settings_captive_portal_rules_hint">از دامنه (portal.example.com)، پسوند (+.example.com)، نشانی یا قاعده DOMAIN / DOMAIN-SUFFIX پشتیبانی می‌کند.</string>
-    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rules_hint">از دامنه (portal.example.com)، پسوند (+.example.com)، IP / CIDR (1.2.3.4)، نشانی یا قاعده DOMAIN / DOMAIN-SUFFIX / IP-CIDR پشتیبانی می‌کند.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com / 1.2.3.4</string>
     <string name="settings_captive_portal_rule_add">افزودن قاعده</string>
     <string name="settings_captive_portal_rule_remove">حذف قاعده</string>
-    <string name="settings_captive_portal_rule_invalid">یک دامنه معتبر، پسوند +.، نشانی یا قاعده DOMAIN / DOMAIN-SUFFIX وارد کنید.</string>
+    <string name="settings_captive_portal_rule_invalid">یک دامنه معتبر، پسوند +.، IP / CIDR، نشانی یا قاعده DOMAIN / DOMAIN-SUFFIX / IP-CIDR وارد کنید.</string>
     <string name="settings_captive_portal_rule_duplicate">این قاعده از قبل در فهرست هست.</string>
     <string name="settings_captive_portal_custom_header">قواعد سفارشی</string>
     <string name="settings_captive_portal_custom_empty">هنوز قاعده سفارشی اضافه نشده است</string>

@@ -496,7 +496,8 @@ async fn dispatch_tcp(stream: lwip::TcpStream, src_addr: SocketAddr, dst_addr: S
 
 /// Ensures captive-portal flows resolve back to their hostname when `fake-ip-filter`
 /// returned a real IP (including on newer meow-rs versions that scope snooping to
-/// `ConnType::Tun`) and force `DIRECT` even under `Global` mode so pre-auth
+/// `ConnType::Tun`) and force `DIRECT` even under `Global` mode — for both
+/// domain rules and raw gateway IP/CIDR literals like `1.2.3.4/32` — so pre-auth
 /// Wi-Fi portals do not deadlock behind an unreachable proxy.
 fn apply_captive_portal_bypass(
     metadata: &mut Metadata,
@@ -508,17 +509,18 @@ fn apply_captive_portal_bypass(
     if !policy.is_enabled() {
         return;
     }
-    let Some(host) = resolver.reverse_lookup(dst_ip) else {
-        return;
-    };
-    if !policy.matches_host(&host) {
-        return;
+    let in_fake_ip = resolver.in_fake_ip_range(dst_ip);
+    let mut matched = !in_fake_ip && policy.matches_ip(dst_ip);
+    if let Some(host) = resolver.reverse_lookup(dst_ip) {
+        if policy.matches_host(&host) {
+            matched = true;
+            if !in_fake_ip && metadata.host.is_empty() {
+                metadata.host = host;
+                metadata.dns_mode = meow_common::DnsMode::Mapping;
+            }
+        }
     }
-    if !resolver.in_fake_ip_range(dst_ip) && metadata.host.is_empty() {
-        metadata.host = host;
-        metadata.dns_mode = meow_common::DnsMode::Mapping;
-    }
-    if mode == meow_common::TunnelMode::Global {
+    if matched && mode == meow_common::TunnelMode::Global {
         metadata.set_special_route(Some("DIRECT"), None);
     }
 }
@@ -1856,8 +1858,14 @@ mod tests {
 
     #[tokio::test]
     async fn captive_portal_bypass_maps_real_ips_and_overrides_global_mode() {
-        let policy =
-            crate::engine::CaptivePortalPolicy::new(true, &["+.custom-hotel.cn".to_string()]);
+        let policy = crate::engine::CaptivePortalPolicy::new(
+            true,
+            &[
+                "+.custom-hotel.cn".to_string(),
+                "10.99.0.0/16".to_string(),
+                "28.0.0.0/8".to_string(),
+            ],
+        );
         let stripped = crate::engine::strip_and_inject_with_policy(
             "mode: rule\nrules:\n  - MATCH,DIRECT\n",
             crate::engine::DnsUpstreams::Builtin,
@@ -1878,6 +1886,10 @@ mod tests {
         );
         let other_ip: std::net::IpAddr = "203.0.113.5".parse().unwrap();
         resolver.preload_cache("example.com", &[other_ip], Duration::from_secs(60));
+        let gateway_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
+        let custom_cidr_ip: std::net::IpAddr = "10.99.5.6".parse().unwrap();
+        let fake_ip = resolver.lookup_ipv4("ordinary.example").await.unwrap();
+        assert!(resolver.in_fake_ip_range(fake_ip));
 
         // Rule mode: restores hostname in Mapping mode without setting special_proxy.
         let mut rule_md = Metadata {
@@ -1913,21 +1925,73 @@ mod tests {
         assert_eq!(global_md.dns_mode, meow_common::DnsMode::Mapping);
         assert_eq!(global_md.special_proxy(), "DIRECT");
 
-        // Disabled policy leaves even built-in captive-portal flows untouched.
-        let mut disabled_md = Metadata {
-            dst_ip: Some(portal_ip),
-            dst_port: 80,
+        // Raw gateway IP (no reverse_lookup entry): untouched in Rule mode (rules handle DIRECT),
+        // forced DIRECT in Global mode for both built-in 1.2.3.4/32 and custom CIDRs.
+        let mut raw_rule_md = Metadata {
+            dst_ip: Some(gateway_ip),
+            dst_port: 2060,
             ..Default::default()
         };
         apply_captive_portal_bypass(
-            &mut disabled_md,
-            portal_ip,
+            &mut raw_rule_md,
+            gateway_ip,
+            resolver,
+            meow_common::TunnelMode::Rule,
+            &policy,
+        );
+        assert!(raw_rule_md.host.is_empty());
+        assert!(raw_rule_md.special_proxy().is_empty());
+
+        for ip in [gateway_ip, custom_cidr_ip] {
+            let mut raw_global_md = Metadata {
+                dst_ip: Some(ip),
+                dst_port: 2060,
+                ..Default::default()
+            };
+            apply_captive_portal_bypass(
+                &mut raw_global_md,
+                ip,
+                resolver,
+                meow_common::TunnelMode::Global,
+                &policy,
+            );
+            assert!(raw_global_md.host.is_empty());
+            assert_eq!(raw_global_md.special_proxy(), "DIRECT", "must bypass {ip}");
+        }
+
+        // Fake-IPs never match IP-CIDR bypass rules (their real target is the resolved domain).
+        let mut fake_md = Metadata {
+            dst_ip: Some(fake_ip),
+            dst_port: 443,
+            ..Default::default()
+        };
+        apply_captive_portal_bypass(
+            &mut fake_md,
+            fake_ip,
             resolver,
             meow_common::TunnelMode::Global,
-            &crate::engine::CaptivePortalPolicy::disabled(),
+            &policy,
         );
-        assert!(disabled_md.host.is_empty());
-        assert!(disabled_md.special_proxy().is_empty());
+        assert!(fake_md.host.is_empty());
+        assert!(fake_md.special_proxy().is_empty());
+
+        // Disabled policy leaves built-in captive-portal domains and gateway IPs untouched.
+        for ip in [portal_ip, gateway_ip] {
+            let mut disabled_md = Metadata {
+                dst_ip: Some(ip),
+                dst_port: 80,
+                ..Default::default()
+            };
+            apply_captive_portal_bypass(
+                &mut disabled_md,
+                ip,
+                resolver,
+                meow_common::TunnelMode::Global,
+                &crate::engine::CaptivePortalPolicy::disabled(),
+            );
+            assert!(disabled_md.host.is_empty());
+            assert!(disabled_md.special_proxy().is_empty());
+        }
 
         // Non-portal hosts are left completely untouched.
         let mut other_md = Metadata {

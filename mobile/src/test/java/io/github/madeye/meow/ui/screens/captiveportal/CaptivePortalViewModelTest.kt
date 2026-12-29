@@ -81,18 +81,24 @@ class CaptivePortalViewModelTest {
             AddCaptivePortalRuleResult.Added("+.campus.edu.cn"),
             vm.onAddRule("DOMAIN-SUFFIX,campus.edu.cn,DIRECT"),
         )
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("1.2.3.5/32"),
+            vm.onAddRule("http://1.2.3.5:2060/wifidog/auth"),
+        )
         assertEquals(AddCaptivePortalRuleResult.Duplicate, vm.onAddRule("portal.hotel.example.com"))
         assertEquals(AddCaptivePortalRuleResult.Duplicate, vm.onAddRule("captive.apple.com"))
-        assertEquals(AddCaptivePortalRuleResult.Invalid, vm.onAddRule("192.168.1.1"))
+        assertEquals(AddCaptivePortalRuleResult.Duplicate, vm.onAddRule("1.2.3.4"))
+        assertEquals(AddCaptivePortalRuleResult.Invalid, vm.onAddRule("0.0.0.0/0"))
+        assertEquals(AddCaptivePortalRuleResult.Invalid, vm.onAddRule("127.0.0.1"))
         runCurrent()
 
         assertEquals(
-            listOf("portal.hotel.example.com", "+.campus.edu.cn"),
+            listOf("portal.hotel.example.com", "+.campus.edu.cn", "1.2.3.5/32"),
             vm.uiState.value.customRules,
         )
 
         vm.onRemoveRule("portal.hotel.example.com")
         runCurrent()
-        assertEquals(listOf("+.campus.edu.cn"), vm.uiState.value.customRules)
+        assertEquals(listOf("+.campus.edu.cn", "1.2.3.5/32"), vm.uiState.value.customRules)
     }
 }
