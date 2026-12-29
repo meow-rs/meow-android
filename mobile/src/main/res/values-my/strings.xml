@@ -237,11 +237,11 @@
     <string name="settings_captive_portal_summary_off">ပိတ်ထား</string>
     <string name="settings_captive_portal_enable">ကျော်ဖြတ်ခြင်း ဖွင့်ရန်</string>
     <string name="settings_captive_portal_desc">အများသုံး Wi-Fi လော့ဂ်အင်စာမျက်နှာနှင့် ကွန်ရက်စစ်ဆေးမှုများအတွက် Wi-Fi DNS ဖြင့် VPN နှင့် Fake-IP ကို ကျော်ဖြတ်တိုက်ရိုက်ချိတ်ဆက်သည်။ သက်ရောက်ရန် ပြန်ချိတ်ဆက်ပါ။</string>
-    <string name="settings_captive_portal_rules_hint">ဒိုမိန်း (portal.example.com)၊ နောက်ဆက် (+.example.com)၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်းကို လက်ခံသည်။</string>
-    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rules_hint">ဒိုမိန်း (portal.example.com)၊ နောက်ဆက် (+.example.com)၊ IP / CIDR (1.2.3.4)၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX / IP-CIDR စည်းမျဉ်းကို လက်ခံသည်။</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com / 1.2.3.4</string>
     <string name="settings_captive_portal_rule_add">စည်းမျဉ်းထည့်ရန်</string>
     <string name="settings_captive_portal_rule_remove">စည်းမျဉ်းဖယ်ရှားရန်</string>
-    <string name="settings_captive_portal_rule_invalid">မှန်ကန်သော ဒိုမိန်း၊ +.နောက်ဆက်၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်း ထည့်ပါ။</string>
+    <string name="settings_captive_portal_rule_invalid">မှန်ကန်သော ဒိုမိန်း၊ +.နောက်ဆက်၊ IP / CIDR၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX / IP-CIDR စည်းမျဉ်း ထည့်ပါ။</string>
     <string name="settings_captive_portal_rule_duplicate">ဤစည်းမျဉ်းသည် စာရင်းတွင် ရှိပြီးသားဖြစ်သည်။</string>
     <string name="settings_captive_portal_custom_header">စိတ်ကြိုက်စည်းမျဉ်းများ</string>
     <string name="settings_captive_portal_custom_empty">စိတ်ကြိုက်စည်းမျဉ်း မရှိသေးပါ</string>

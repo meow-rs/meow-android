@@ -284,11 +284,11 @@
     <string name="settings_captive_portal_summary_off">متوقف</string>
     <string name="settings_captive_portal_enable">تفعيل التجاوز</string>
     <string name="settings_captive_portal_desc">تجاوز VPN وFake-IP لصفحات تسجيل دخول Wi-Fi العامة وفحوصات الشبكة عبر DNS شبكة Wi-Fi. أعد الاتصال ليُطبَّق.</string>
-    <string name="settings_captive_portal_rules_hint">يدعم النطاق (portal.example.com) أو اللاحقة (+.example.com) أو الرابط أو قاعدة DOMAIN / DOMAIN-SUFFIX.</string>
-    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rules_hint">يدعم النطاق (portal.example.com) أو اللاحقة (+.example.com) أو IP / CIDR (1.2.3.4) أو الرابط أو قاعدة DOMAIN / DOMAIN-SUFFIX / IP-CIDR.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com / 1.2.3.4</string>
     <string name="settings_captive_portal_rule_add">إضافة قاعدة</string>
     <string name="settings_captive_portal_rule_remove">إزالة القاعدة</string>
-    <string name="settings_captive_portal_rule_invalid">أدخل نطاقًا صالحًا أو لاحقة +. أو رابطًا أو قاعدة DOMAIN / DOMAIN-SUFFIX.</string>
+    <string name="settings_captive_portal_rule_invalid">أدخل نطاقًا صالحًا أو لاحقة +. أو IP / CIDR أو رابطًا أو قاعدة DOMAIN / DOMAIN-SUFFIX / IP-CIDR.</string>
     <string name="settings_captive_portal_rule_duplicate">القاعدة موجودة بالفعل في القائمة.</string>
     <string name="settings_captive_portal_custom_header">القواعد المخصّصة</string>
     <string name="settings_captive_portal_custom_empty">لا توجد قواعد مخصّصة بعد</string>

@@ -251,11 +251,11 @@
     <string name="settings_captive_portal_summary_off">Off</string>
     <string name="settings_captive_portal_enable">Enable bypass</string>
     <string name="settings_captive_portal_desc">Let public Wi-Fi sign-in pages and network checks bypass the VPN and Fake-IP using the Wi-Fi DNS. Reconnect to apply.</string>
-    <string name="settings_captive_portal_rules_hint">Accepts a domain (portal.example.com), wildcard suffix (+.example.com), URL, or DOMAIN / DOMAIN-SUFFIX rule.</string>
-    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rules_hint">Accepts a domain (portal.example.com), wildcard suffix (+.example.com), IP / CIDR (1.2.3.4), URL, or DOMAIN / DOMAIN-SUFFIX / IP-CIDR rule.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com / 1.2.3.4</string>
     <string name="settings_captive_portal_rule_add">Add rule</string>
     <string name="settings_captive_portal_rule_remove">Remove rule</string>
-    <string name="settings_captive_portal_rule_invalid">Enter a valid domain, +.suffix, URL, or DOMAIN / DOMAIN-SUFFIX rule.</string>
+    <string name="settings_captive_portal_rule_invalid">Enter a valid domain, +.suffix, IP / CIDR, URL, or DOMAIN / DOMAIN-SUFFIX / IP-CIDR rule.</string>
     <string name="settings_captive_portal_rule_duplicate">Rule is already in the list.</string>
     <string name="settings_captive_portal_custom_header">Custom rules</string>
     <string name="settings_captive_portal_custom_empty">No custom rules yet</string>
