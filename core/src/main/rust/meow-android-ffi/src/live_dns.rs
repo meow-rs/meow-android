@@ -116,6 +116,7 @@ impl LiveDns {
             // The tunnel's resolver slot (routing lookups, DIRECT dials) and
             // the host hook proxy adapters resolve server names through.
             meow_api::routes::install_resolver_everywhere(tunnel, &self.dns_server, dns);
+            meow_api::routes::publish_respect_rules(dns, tunnel);
             // The tun2socks DNS intercept.
             *crate::DNS_RESOLVER.write() = Some(Arc::clone(&dns.resolver));
         }

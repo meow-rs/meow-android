@@ -395,6 +395,20 @@ async fn start_engine_async(
         config.raw.mode = Some(mode.to_string());
     }
 
+    // Claim persistent fake-IP paths for this live generation (candidate builds
+    // stay unclaimed until install/publish).
+    config.dns.resolver.activate_fake_ip_persistence();
+    meow_proxy::health::set_unified_delay(config.raw.unified_delay.unwrap_or(false));
+    meow_common::set_global_ua(meow_config::validate_global_ua(
+        config.raw.global_ua.as_deref(),
+    )?);
+    meow_common::dial::set_tcp_concurrent(meow_config::effective_tcp_concurrent(
+        config.raw.tcp_concurrent,
+    ));
+    meow_common::set_outbound_tcp_keepalive(meow_config::resolve_outbound_tcp_keepalive(
+        &config.raw,
+    )?);
+
     // Install the global host-resolver hook so `meow_common::connect_tcp_host`
     // (used by every proxy adapter that dials by hostname — Trojan, VLESS,
     // SS, SOCKS5, HTTP, …) routes the lookup through meow-rs's own
@@ -420,14 +434,21 @@ async fn start_engine_async(
     // `update_routing` (provider nodes resolve `dialer-proxy` against it),
     // then publish the routing table in one step.
     let raw_config = Arc::new(RwLock::new(config.raw.clone()));
-    let tunnel = Tunnel::new_with_slot(Arc::clone(&config.dns.resolver_slot));
+    let tunnel = Tunnel::new_with_policy(
+        Arc::clone(&config.dns.resolver_slot),
+        config.direct_policy.clone(),
+    );
+    tunnel.set_selection_backing(Arc::clone(&config.selection));
+    tunnel.set_tailscale_registry(Arc::clone(meow_common::global_tailscale_registry()));
     tunnel.set_dialer_registry(config.provider_dialer_registry.clone());
+    tunnel.set_dns_outbound_cell(Arc::clone(&config.provider_dns_cell));
     tunnel.set_mode(config.general.mode);
     tunnel.set_connection_notes(config.general.connection_notes);
     // The profile's `tcp-idle-timeout` (off unless set): ends relays silent
     // in both directions, which TUN netstack flows need since keepalive
     // never reaches them.
     tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
+    tunnel.set_process_lookup_mode(config.general.find_process_mode);
     tunnel.update_routing(
         config.proxies,
         config.rules,
@@ -437,10 +458,18 @@ async fn start_engine_async(
     // The UDP NAT sweeper: evicts sessions idle in both directions (the
     // tun2socks reply readers touch the same clock on every reply).
     tunnel.spawn_background_tasks();
+    if let Some(cell) = &config.dns.respect_rules_cell {
+        meow_tunnel::rules_dialer::publish(
+            cell,
+            &tunnel,
+            config.dns.respect_rules_bootstrap.clone(),
+        );
+    }
     // Periodic probes for url-test / fallback groups. The tasks hold a weak
     // tunnel handle, so they end with the engine.
-    tunnel.reconcile_health_checks(&meow_config::extract_health_check_specs(
+    tunnel.reconcile_health_checks(&meow_config::extract_health_check_specs_with_default(
         config.raw.proxy_groups.as_deref().unwrap_or(&[]),
+        config.general.health_check_lazy,
     ));
 
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -476,6 +505,12 @@ async fn start_engine_async(
     // resolve before `update_routing`) fetch now, retrying with backoff.
     meow_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
 
+    meow_api::routes::tailscale::commit_tailscale_generation(
+        &tunnel,
+        &config.raw,
+        config.tailscale_nodes,
+    );
+
     let listeners_for_api = config.listeners.named.clone();
     let log_tx = log_broadcast_tx().clone();
 
@@ -489,6 +524,7 @@ async fn start_engine_async(
             // and `PUT /configs` must not persist into the stripped copy.
             None,
             raw_config,
+            Arc::new(meow_config::DiskConfigBaseline::new()),
             log_tx,
             Arc::clone(&proxy_providers),
             rule_providers,
@@ -498,10 +534,12 @@ async fn start_engine_async(
             // No external web UI dashboard — the app talks to the API
             // directly (added in meow-rs v0.15.1, #223).
             None,
+            None,
             dns_server,
             config.provider_dialer_registry.clone(),
             // Android has no NTP supervisor to reconcile on API commits.
             None,
+            Arc::clone(&config.listeners.lan_acl_slot),
         );
         handles.push(tokio::spawn(async move {
             if let Err(e) = api_server.run().await {
@@ -684,12 +722,15 @@ fn stop_engine() {
     tun2socks::stop();
     protect::clear();
     owner::clear();
-    let mut engine = ENGINE.lock();
-    // Under the lock: a start or a DNS switch (`live_dns`) still running
-    // would otherwise install its resolver after this.
-    *DNS_RESOLVER.write() = None;
-    *CAPTIVE_PORTAL.write() = None;
-    if let Some(state) = engine.take() {
+    let taken = {
+        let mut engine = ENGINE.lock();
+        // Under the lock: a start or a DNS switch (`live_dns`) still running
+        // would otherwise install its resolver after this.
+        *DNS_RESOLVER.write() = None;
+        *CAPTIVE_PORTAL.write() = None;
+        engine.take()
+    };
+    if let Some(state) = taken {
         // What the connections carried since the last minute's flush, while
         // the tunnel still holds them.
         meow_common::traffic_ledger::flush();
@@ -699,6 +740,22 @@ fn stop_engine() {
         for handle in state._handles {
             handle.abort();
         }
+        let tunnel = state.tunnel.clone();
+        let resolver = state.tunnel.resolver();
+        let shutdown = async move {
+            meow_api::routes::tailscale::shutdown_tailscale_runtime(&tunnel).await;
+            match tokio::task::spawn_blocking(move || resolver.shutdown_fake_ip()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("fakeip: final shutdown persist failed: {e}"),
+                Err(e) => tracing::warn!("fakeip: final shutdown persist task failed: {e}"),
+            }
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            block_on_worker(shutdown);
+        } else {
+            get_runtime().spawn(shutdown);
+        }
+        meow_common::clear_host_resolver();
         meow_common::logbook::engine_stopped(meow_common::logbook::Stop::Requested("app"));
     }
 }
@@ -934,5 +991,86 @@ rules:
         meow_common::logbook::uninstall();
         let _ = std::fs::remove_dir_all(&dir);
         joined.expect("1 MB caller thread panicked");
+    }
+
+    #[test]
+    fn v0_34_protocols_and_quic_dns_are_compiled_in() {
+        // Throwaway test key material (not real credentials).
+        const MASQUE_SEC1: &str = "MHcCAQEEIJCrtswrYZwmb8p21CcYA0rvN/udndmQtFJZPKNTbEGDoAoGCCqGSM49AwEHoUQDQgAE+D4id65dWu1FAYkhNCsuxGJxjMqQ9SGjxi1TAiyotUpW03Jrm/J4Z3j7r6kx+BOyOXZG1yQNzVm8ssSSUCobBg==";
+        const MASQUE_SPKI: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+D4id65dWu1FAYkhNCsuxGJxjMqQ9SGjxi1TAiyotUpW03Jrm/J4Z3j7r6kx+BOyOXZG1yQNzVm8ssSSUCobBg==";
+        let yaml = format!(
+            "\
+dns:
+  nameserver:
+    - quic://1.1.1.1
+proxies:
+  - name: ss-obfs
+    type: ss
+    server: 192.0.2.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: example.test
+  - name: ss-v2ray
+    type: ss
+    server: 192.0.2.2
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
+      host: example.test
+  - name: tuic-node
+    type: tuic
+    server: 192.0.2.3
+    port: 443
+    uuid: 3c7b0f6e-2f19-4e7a-9f3b-5a1c8d2e6b40
+    password: secret
+  - name: wg-node
+    type: wireguard
+    server: 192.0.2.4
+    port: 51820
+    private-key: dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=
+    public-key: 3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08=
+    ip: 10.0.0.2/32
+  - name: masque-node
+    type: masque
+    server: 192.0.2.5
+    port: 443
+    private-key: {MASQUE_SEC1}
+    public-key: {MASQUE_SPKI}
+    ip: 172.16.0.2/32
+  - name: ts-node
+    type: tailscale
+    hostname: meow-android-test
+rules:
+  - MATCH,DIRECT
+"
+        );
+        let stripped =
+            crate::engine::strip_and_inject(&yaml, crate::engine::DnsUpstreams::Profile, false)
+                .expect("strip_and_inject");
+        let cfg =
+            crate::block_on_worker(
+                async move { meow_config::load_config_from_str(&stripped).await },
+            )
+            .expect("all v0.34.1 protocols and QUIC DNS should parse");
+        for name in [
+            "ss-obfs",
+            "ss-v2ray",
+            "tuic-node",
+            "wg-node",
+            "masque-node",
+            "ts-node",
+        ] {
+            assert!(
+                cfg.proxies.contains_key(name),
+                "missing parsed proxy '{name}'"
+            );
+        }
     }
 }

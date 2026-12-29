@@ -20,24 +20,25 @@ missing_const_for_thread_local = "allow"
 [dependencies]
 # Full upstream protocol set (mirrors meow-app's `full` bundle):
 # ss (+simple-obfs / v2ray-plugin, and the shadow-tls / restls / jls /
-# gost-plugin plugins, each its own feature since meow-rs v0.28.0), trojan,
-# vless (+vision, +post-quantum encryption, REALITY), vmess, snell,
-# hysteria2, anytls, ech-tls-tunnel, mux, kcptun, and meow-proxy's
+# gost-plugin plugins, each its own feature), trojan, vless (+vision,
+# +post-quantum encryption, REALITY), vmess, snell, hysteria2, tuic,
+# anytls, wireguard, masque, tailscale, ech-tls-tunnel, mux, kcptun,
+# encrypted/QUIC DNS (`dns-encrypted`, `dns-quic`), and meow-proxy's
 # public-suffix list for load-balance `consistent-hashing`. Features are
 # spelled out explicitly rather than relying on the crates' defaults so an
 # upstream default change can't silently drop a protocol from the app.
 #
 # TLS is BoringSSL-only upstream (meow-transport's `tls` feature, with ECH and
-# uTLS fingerprints built in; hysteria2's quiche links the same copy).
-# boring-sys vendors BoringSSL (~few MB per ABI, needs cmake + NDK C++ at
-# build time).
-meow-tunnel = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1" }
-meow-config = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1", features = ["ss", "trojan", "vless", "vless-vision", "vless-encryption", "vmess", "snell", "hysteria2", "anytls", "ech-tls-tunnel", "mux", "kcptun", "shadow-tls", "restls", "jls", "gost-plugin"] }
-meow-dns = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1" }
-meow-api = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1" }
-meow-common = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1", features = ["logbook", "traffic-ledger"] }
-meow-transport = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1", features = ["tls", "ws", "grpc", "h2", "httpupgrade", "xhttp", "reality"] }
-meow-proxy = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.31.1", features = ["ss", "trojan", "vless", "vless-vision", "vless-encryption", "vmess", "snell", "hysteria2", "anytls", "ech-tls-tunnel", "mux", "kcptun", "shadow-tls", "restls", "jls", "gost-plugin", "public-suffix"] }
+# uTLS fingerprints built in; hysteria2/tuic/masque/quic-dns quiche links the
+# same copy). boring-sys vendors BoringSSL (~few MB per ABI, needs cmake + NDK
+# C++ at build time).
+meow-tunnel = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["tailscale"] }
+meow-config = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["ss", "ss-obfs", "ss-v2ray-plugin", "trojan", "vless", "vless-vision", "vless-encryption", "vmess", "snell", "hysteria2", "tuic", "anytls", "wireguard", "masque", "tailscale", "ech-tls-tunnel", "mux", "kcptun", "shadow-tls", "restls", "jls", "gost-plugin", "dns-encrypted", "dns-quic"] }
+meow-dns = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["encrypted", "doh-h2", "quic-dns", "dns-server", "tailscale"] }
+meow-api = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["tailscale"] }
+meow-common = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["logbook", "traffic-ledger", "tailscale"] }
+meow-transport = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["tls", "ws", "grpc", "h2", "httpupgrade", "xhttp", "reality"] }
+meow-proxy = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.34.1", features = ["ss", "ss-obfs", "ss-v2ray-plugin", "trojan", "vless", "vless-vision", "vless-encryption", "vmess", "snell", "hysteria2", "tuic", "anytls", "wireguard", "masque", "tailscale", "ech-tls-tunnel", "mux", "kcptun", "shadow-tls", "restls", "jls", "gost-plugin", "public-suffix"] }
 
 # Explicit pin (transitive through meow-tunnel; surfaced here because
 # engine startup builds DashMap<String, Arc<ProxyProvider>> for ApiServer::new
@@ -68,7 +69,7 @@ rand = "0.9"
 
 # Connection detail IP section (src/ip_info.rs): country / ASN lookups in
 # the bundled GeoX databases. Same version and features as the engine's.
-maxminddb = { version = "0.27", features = ["mmap"] }
+maxminddb = { version = "0.31", features = ["mmap"] }
 
 # Low-level
 libc = "0.2"
