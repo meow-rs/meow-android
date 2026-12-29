@@ -26,6 +26,7 @@ fun Project.setupCommon() {
     val javaVersion = JavaVersion.VERSION_17
     android.apply {
         compileSdkVersion(36)
+        ndkVersion = "30.0.16248370"
         defaultConfig {
             minSdk = 24
             targetSdk = 36

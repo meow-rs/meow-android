@@ -14,8 +14,20 @@ object MeowCore {
      * [mode] overrides the config's `mode:` (`rule`/`global`/`direct`); empty keeps it.
      * [builtinDns] drops the profile's DNS upstreams for the built-in pool;
      * [nativeSetBuiltinDns] flips it on the running engine.
+     * [ipv6] overwrites the profile's `ipv6:`. Settings' switch, default off.
+     * [captivePortalBypass] enables built-in plus [captivePortalRules] public
+     * Wi-Fi captive-portal exemptions (Fake-IP bypass, `system` DHCP DNS,
+     * `DIRECT` routing). Settings' switch, default on.
      */
-    external fun nativeStartEngine(addr: String, secret: String, mode: String, builtinDns: Boolean): Int
+    external fun nativeStartEngine(
+        addr: String,
+        secret: String,
+        mode: String,
+        builtinDns: Boolean,
+        ipv6: Boolean,
+        captivePortalBypass: Boolean,
+        captivePortalRules: Array<String>,
+    ): Int
 
     /**
      * Puts the running engine on the built-in pool ([builtinDns]) or the
@@ -28,8 +40,8 @@ object MeowCore {
     /** The running engine's API secret; empty when it is stopped or has none. */
     external fun nativeApiSecret(): String?
     /**
-     * Whether the VPN routes IPv6 for the running engine's profile: off only
-     * for an explicit `ipv6: false`, as in mihomo. False when it is stopped.
+     * Whether the VPN routes IPv6: Settings' IPv6 switch, as written into the
+     * running engine's `ipv6:`. False when it is stopped.
      */
     external fun nativeTunIpv6(): Boolean
     external fun nativeStopEngine()
@@ -135,4 +147,13 @@ object MeowCore {
      * Returns at once; nothing happens while no engine runs.
      */
     external fun nativeResetOutbound(network: String)
+
+    /**
+     * Publishes the active physical (non-VPN) network's DNS servers (IP
+     * literals from Android's `LinkProperties.dnsServers`) to meow-dns's
+     * `system` upstream resolver, and evicts cached answers when the list
+     * changes across networks. Pass an empty array when no physical network
+     * is up.
+     */
+    external fun nativeSetSystemDns(servers: Array<String>)
 }

@@ -25,10 +25,12 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.madeye.meow.BuildConfig
 import io.github.madeye.meow.R
+import io.github.madeye.meow.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.madeye.meow.preference.ThemeMode
 import io.github.madeye.meow.ui.components.GlassCard
 import io.github.madeye.meow.ui.components.NavRow
@@ -63,8 +66,10 @@ fun SettingsScreen(
     state: SettingsUiState,
     contentPadding: PaddingValues,
     onPerAppProxy: () -> Unit,
+    onCaptivePortal: () -> Unit,
     onShowExitIpChange: (Boolean) -> Unit,
     onBuiltinDnsChange: (Boolean) -> Unit,
+    onIpv6Change: (Boolean) -> Unit,
     onStartOnBootChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -153,6 +158,40 @@ fun SettingsScreen(
                 checked = state.builtinDns,
                 onCheckedChange = onBuiltinDnsChange,
                 modifier = Modifier.testTag("settings_builtin_dns"),
+            )
+            HorizontalDivider(color = MaterialTheme.meow.border)
+            NavRow(
+                title = stringResource(R.string.settings_captive_portal),
+                icon = Icons.Filled.Wifi,
+                onClick = onCaptivePortal,
+                subtitle = when {
+                    !state.captivePortalBypass ->
+                        stringResource(R.string.settings_captive_portal_summary_off)
+                    state.captivePortalRules.isEmpty() ->
+                        stringResource(
+                            R.string.settings_captive_portal_summary_on_builtin,
+                            BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
+                        )
+                    else ->
+                        stringResource(
+                            R.string.settings_captive_portal_summary_on_custom,
+                            BUILTIN_CAPTIVE_PORTAL_DOMAINS.size,
+                            state.captivePortalRules.size,
+                        )
+                },
+                modifier = Modifier.testTag("settings_captive_portal"),
+            )
+            HorizontalDivider(color = MaterialTheme.meow.border)
+            // Off (the default) keeps IPv6 off the TUN even when the profile
+            // asks for it. The addresses are fixed at connect, so a flip
+            // waits for the next one.
+            SwitchRow(
+                icon = Icons.Filled.Language,
+                title = stringResource(R.string.settings_ipv6),
+                subtitle = stringResource(R.string.settings_ipv6_desc),
+                checked = state.ipv6,
+                onCheckedChange = onIpv6Change,
+                modifier = Modifier.testTag("settings_ipv6"),
             )
             HorizontalDivider(color = MaterialTheme.meow.border)
             // The subtitle names the services: every check sends them the

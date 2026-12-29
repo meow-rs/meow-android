@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Группы прокси</string>
     <string name="proxy_no_groups">Группы прокси не найдены.</string>
+    <string name="proxy_groups_refresh_failed">Не удалось загрузить группы прокси.</string>
+    <string name="proxy_groups_refresh_stale">Не удалось обновить список. Показаны последние известные группы прокси.</string>
     <string name="proxy_no_subscription_hint">Подписка не выбрана.\nДобавьте её на вкладке «Главная».</string>
     <string name="proxy_groups_disconnected">Подключите VPN на вкладке «Главная», чтобы загрузить группы прокси.</string>
     <string name="proxy_groups_connecting">Подключение — группы появятся, когда запустится ядро.</string>
@@ -246,6 +248,24 @@
     <string name="settings_show_exit_ip_desc">Определяет ваш внешний IP на вкладке «Главная» через ip.sb, ipwho.is или ipinfo.io</string>
     <string name="settings_start_on_boot">Запуск при включении</string>
     <string name="settings_start_on_boot_desc">Подключает VPN при включении телефона. На некоторых телефонах нужно также разрешить автозапуск Meow в настройках системы.</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">Пропускать IPv6 через VPN. Выключено, пока вы сами не включите. Переподключитесь, чтобы применить.</string>
+    <string name="settings_captive_portal">Обход порталов Wi-Fi</string>
+    <string name="settings_captive_portal_summary_on_builtin">Вкл. · встроенных: %1$d</string>
+    <string name="settings_captive_portal_summary_on_custom">Вкл. · встроенных: %1$d, своих: %2$d</string>
+    <string name="settings_captive_portal_summary_off">Выкл.</string>
+    <string name="settings_captive_portal_enable">Включить обход</string>
+    <string name="settings_captive_portal_desc">Пропускать страницы входа в публичный Wi-Fi и проверки сети в обход VPN и Fake-IP через DNS сети Wi-Fi. Переподключитесь, чтобы применить.</string>
+    <string name="settings_captive_portal_rules_hint">Поддерживаются домен (portal.example.com), суффикс (+.example.com), URL или правило DOMAIN / DOMAIN-SUFFIX.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">Добавить правило</string>
+    <string name="settings_captive_portal_rule_remove">Удалить правило</string>
+    <string name="settings_captive_portal_rule_invalid">Введите корректный домен, суффикс +., URL или правило DOMAIN / DOMAIN-SUFFIX.</string>
+    <string name="settings_captive_portal_rule_duplicate">Это правило уже есть в списке.</string>
+    <string name="settings_captive_portal_custom_header">Пользовательские правила</string>
+    <string name="settings_captive_portal_custom_empty">Пользовательских правил пока нет</string>
+    <string name="settings_captive_portal_builtin_header">Встроенные правила (%1$d)</string>
+    <string name="settings_captive_portal_builtin_desc">Популярные порталы публичного Wi-Fi и домены проверки сети (только чтение).</string>
     <string name="boot_connect_title">Не удалось подключиться при запуске</string>
     <string name="boot_connect_text">Нажмите, чтобы подключиться</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>

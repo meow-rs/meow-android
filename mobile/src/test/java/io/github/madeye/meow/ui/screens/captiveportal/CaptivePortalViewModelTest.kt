@@ -1,0 +1,98 @@
+package io.github.madeye.meow.ui.screens.captiveportal
+
+import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
+import io.github.madeye.meow.preference.CaptivePortalPreference
+import io.github.madeye.meow.preference.CaptivePortalStore
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CaptivePortalViewModelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(StandardTestDispatcher())
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun preference(): CaptivePortalPreference =
+        CaptivePortalPreference(CaptivePortalStore(File(tempFolder.root, "captive_portal")))
+
+    @Test
+    fun `defaults to enabled with no custom rules`() = runTest {
+        val vm = CaptivePortalViewModel(preference())
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+
+        assertTrue(vm.uiState.value.enabled)
+        assertEquals(emptyList<String>(), vm.uiState.value.customRules)
+    }
+
+    @Test
+    fun `toggles enabled state and updates flow`() = runTest {
+        val pref = preference()
+        val vm = CaptivePortalViewModel(pref)
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+
+        vm.onEnabledChange(false)
+        runCurrent()
+        assertFalse(vm.uiState.value.enabled)
+        assertFalse(pref.config.value.enabled)
+
+        vm.onEnabledChange(true)
+        runCurrent()
+        assertTrue(vm.uiState.value.enabled)
+    }
+
+    @Test
+    fun `adds normalizes deduplicates and removes custom rules`() = runTest {
+        val vm = CaptivePortalViewModel(preference())
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("portal.hotel.example.com"),
+            vm.onAddRule("http://portal.hotel.example.com/login"),
+        )
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("+.campus.edu.cn"),
+            vm.onAddRule("DOMAIN-SUFFIX,campus.edu.cn,DIRECT"),
+        )
+        assertEquals(AddCaptivePortalRuleResult.Duplicate, vm.onAddRule("portal.hotel.example.com"))
+        assertEquals(AddCaptivePortalRuleResult.Duplicate, vm.onAddRule("captive.apple.com"))
+        assertEquals(AddCaptivePortalRuleResult.Invalid, vm.onAddRule("192.168.1.1"))
+        runCurrent()
+
+        assertEquals(
+            listOf("portal.hotel.example.com", "+.campus.edu.cn"),
+            vm.uiState.value.customRules,
+        )
+
+        vm.onRemoveRule("portal.hotel.example.com")
+        runCurrent()
+        assertEquals(listOf("+.campus.edu.cn"), vm.uiState.value.customRules)
+    }
+}

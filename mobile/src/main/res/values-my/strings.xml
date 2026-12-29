@@ -54,6 +54,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">ပရောက်စီအုပ်စုများ</string>
     <string name="proxy_no_groups">ပရောက်စီအုပ်စု မတွေ့ပါ။</string>
+    <string name="proxy_groups_refresh_failed">ပရောက်စီအုပ်စုများကို ဖွင့်မရပါ။</string>
+    <string name="proxy_groups_refresh_stale">ပြန်လည်ရယူမရပါ။ နောက်ဆုံးသိထားသော ပရောက်စီအုပ်စုများကို ပြနေသည်။</string>
     <string name="proxy_no_subscription_hint">စာရင်းသွင်းမှု ရွေးမထားပါ။\nပင်မ တဘ်တွင် ထည့်ပါ။</string>
     <string name="proxy_groups_disconnected">ပရောက်စီအုပ်စုများ ကြည့်ရန် ပင်မ တဘ်တွင် VPN ချိတ်ဆက်ပါ။</string>
     <string name="proxy_groups_connecting">ချိတ်ဆက်နေသည် — အင်ဂျင် စတင်ပြီးနောက် အုပ်စုများ ပေါ်လာမည်။</string>
@@ -227,6 +229,24 @@
     <string name="settings_show_exit_ip_desc">သင့် Public IP ကို ip.sb၊ ipwho.is သို့မဟုတ် ipinfo.io မှတစ်ဆင့် ရှာဖွေပြီး ပင်မတွင် ပြသည်</string>
     <string name="settings_start_on_boot">စက်ဖွင့်ချိန်တွင် စတင်ရန်</string>
     <string name="settings_start_on_boot_desc">ဖုန်းဖွင့်သည့်အခါ VPN ကို ချိတ်ဆက်သည်။ အချို့ဖုန်းများတွင် စနစ်ဆက်တင်၌ Meow ကို အလိုအလျောက် စတင်ခွင့်ပြုရန်လည်း လိုအပ်သည်။</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">VPN မှတစ်ဆင့် IPv6 ကို လမ်းကြောင်းပြသည်။ ဖွင့်မှသာ အလုပ်လုပ်သည်။ သက်ရောက်ရန် ပြန်ချိတ်ဆက်ပါ။</string>
+    <string name="settings_captive_portal">အများသုံး Wi-Fi လော့ဂ်အင် ကျော်ဖြတ်ရန်</string>
+    <string name="settings_captive_portal_summary_on_builtin">ဖွင့်ထား · မူလ %1$d ခု</string>
+    <string name="settings_captive_portal_summary_on_custom">ဖွင့်ထား · မူလ %1$d ခု၊ စိတ်ကြိုက် %2$d ခု</string>
+    <string name="settings_captive_portal_summary_off">ပိတ်ထား</string>
+    <string name="settings_captive_portal_enable">ကျော်ဖြတ်ခြင်း ဖွင့်ရန်</string>
+    <string name="settings_captive_portal_desc">အများသုံး Wi-Fi လော့ဂ်အင်စာမျက်နှာနှင့် ကွန်ရက်စစ်ဆေးမှုများအတွက် Wi-Fi DNS ဖြင့် VPN နှင့် Fake-IP ကို ကျော်ဖြတ်တိုက်ရိုက်ချိတ်ဆက်သည်။ သက်ရောက်ရန် ပြန်ချိတ်ဆက်ပါ။</string>
+    <string name="settings_captive_portal_rules_hint">ဒိုမိန်း (portal.example.com)၊ နောက်ဆက် (+.example.com)၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်းကို လက်ခံသည်။</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">စည်းမျဉ်းထည့်ရန်</string>
+    <string name="settings_captive_portal_rule_remove">စည်းမျဉ်းဖယ်ရှားရန်</string>
+    <string name="settings_captive_portal_rule_invalid">မှန်ကန်သော ဒိုမိန်း၊ +.နောက်ဆက်၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်း ထည့်ပါ။</string>
+    <string name="settings_captive_portal_rule_duplicate">ဤစည်းမျဉ်းသည် စာရင်းတွင် ရှိပြီးသားဖြစ်သည်။</string>
+    <string name="settings_captive_portal_custom_header">စိတ်ကြိုက်စည်းမျဉ်းများ</string>
+    <string name="settings_captive_portal_custom_empty">စိတ်ကြိုက်စည်းမျဉ်း မရှိသေးပါ</string>
+    <string name="settings_captive_portal_builtin_header">မူလစည်းမျဉ်းများ (%1$d)</string>
+    <string name="settings_captive_portal_builtin_desc">အသုံးများသော အများသုံး Wi-Fi လော့ဂ်အင်နှင့် ကွန်ရက်စစ်ဆေးမှု ဒိုမိန်းများ (ဖတ်ရန်သာ)။</string>
     <string name="boot_connect_title">စက်ဖွင့်ချိန်တွင် ချိတ်ဆက်၍ မရပါ</string>
     <string name="boot_connect_text">ချိတ်ဆက်ရန် တို့ပါ</string>
     <string name="settings_privacy_policy">ကိုယ်ရေးအချက်အလက် မူဝါဒ</string>

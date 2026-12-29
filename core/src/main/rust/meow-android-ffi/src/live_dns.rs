@@ -9,7 +9,7 @@
 //! an app still holds names the same host, and its IP → host table, so a
 //! flow to an address answered before the switch still matches domain rules.
 
-use crate::engine::{self, DnsUpstreams};
+use crate::engine::{self, CaptivePortalPolicy, DnsUpstreams};
 use anyhow::{anyhow, Context, Result};
 use meow_api::routes::DnsServerHandle;
 use meow_config::raw::{RawConfig, RawDns};
@@ -28,6 +28,8 @@ pub(crate) struct LiveDns {
     config_path: Option<String>,
     /// What the engine runs on now.
     upstreams: Mutex<DnsUpstreams>,
+    /// Captive-portal bypass configuration for this engine session.
+    captive_portal: Arc<CaptivePortalPolicy>,
     /// The API's copy of the running config. Its `dns:` follows each switch:
     /// GET /configs reports it, and later API commits compare against it.
     raw_config: Arc<RwLock<RawConfig>>,
@@ -40,6 +42,7 @@ impl LiveDns {
         profile_dns: Option<serde_yaml::Value>,
         config_path: Option<String>,
         upstreams: DnsUpstreams,
+        captive_portal: Arc<CaptivePortalPolicy>,
         raw_config: Arc<RwLock<RawConfig>>,
         rule_providers: Arc<RwLock<HashMap<String, Arc<RuleProvider>>>>,
         dns_server: Arc<RwLock<Option<DnsServerHandle>>>,
@@ -48,6 +51,7 @@ impl LiveDns {
             profile_dns,
             config_path,
             upstreams: Mutex::new(upstreams),
+            captive_portal,
             raw_config,
             rule_providers,
             dns_server,
@@ -63,6 +67,7 @@ impl LiveDns {
         let mut block = serde_yaml::Value::Mapping(engine::engine_dns_block(
             self.profile_dns.clone(),
             upstreams,
+            &self.captive_portal,
         ));
         block.apply_merge().context("expanding the dns block")?;
         let mut dns: RawDns = serde_yaml::from_value(block).context("parsing the dns block")?;
@@ -123,7 +128,7 @@ impl LiveDns {
 /// on them or no engine runs: a start reads the switch itself. On an error
 /// the engine keeps the DNS it had.
 pub(crate) fn switch(upstreams: DnsUpstreams) -> Result<()> {
-    crate::get_runtime().block_on(async {
+    crate::block_on_worker(async move {
         let _lane = meow_api::routes::CONFIG_MUTATION.lock().await;
         let running = crate::ENGINE
             .lock()
@@ -197,7 +202,7 @@ mod tests {
         *crate::HOME_DIR.lock() = Some(home.to_str().unwrap().to_string());
         let running = Running(dir);
         assert_eq!(
-            crate::start_engine(None, None, None, upstreams),
+            crate::start_engine(None, None, None, upstreams, false),
             0,
             "{}",
             crate::get_error()

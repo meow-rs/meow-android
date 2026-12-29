@@ -152,6 +152,37 @@ cargo {
                 )
                 spec.environment("CMAKE_TOOLCHAIN_FILE_$triple", wrapper.absolutePath)
             }
+            // NDK r30's sysroot <sys/cdefs.h> rejects unversioned target
+            // triples ("Unversioned target triples are not supported!").
+            // bindgen (boring-sys, lwip) derives an unversioned
+            // `--target=aarch64-linux-android` from the Cargo target, so
+            // hand it the API-level-suffixed clang triple explicitly. An
+            // explicit --target in the clang args wins inside bindgen.
+            // Note the clang triple for 32-bit ARM is armv7a, not armv7.
+            val ndkSysroot = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
+                .listFiles { f -> f.isDirectory }!!.first().resolve("sysroot").invariantSeparatorsPath
+            mapOf(
+                "armv7-linux-androideabi" to "armv7a-linux-androideabi",
+                "aarch64-linux-android" to "aarch64-linux-android",
+                "i686-linux-android" to "i686-linux-android",
+                "x86_64-linux-android" to "x86_64-linux-android",
+            ).forEach { (rustTriple, clangTriple) ->
+                val triple = rustTriple.replace('-', '_')
+                // lwip's arch/cc_others.h only sets LWIP_ERRNO_STDINCLUDE for
+                // plain Linux, so on Android it falls back to
+                // `#include LWIP_ERRNO_INCLUDE` (= <errno.h>). With NDK r30
+                // <errno.h> is already pulled in earlier, so `errno` is a
+                // macro and that include expands to `<(*__errno()).h>`.
+                // Opt in to the plain `#include <errno.h>` path instead.
+                val lwipErrno = "-DLWIP_ERRNO_STDINCLUDE=1"
+                spec.environment("CFLAGS_$triple", lwipErrno)
+                // lwip's build.rs gives bindgen no sysroot, so once --target
+                // is explicit clang would fall back to the host /usr/include.
+                spec.environment(
+                    "BINDGEN_EXTRA_CLANG_ARGS_$triple",
+                    "--target=$clangTriple$cmakeMinSdk --sysroot=$ndkSysroot $lwipErrno",
+                )
+            }
             // boring-sys defaults to `cargo:rustc-link-lib=c++` on Android,
             // which the NDK resolves to libc++_shared.so — a library the APK
             // doesn't package, so MeowCore's System.loadLibrary dlopen-fails

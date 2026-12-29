@@ -49,6 +49,8 @@
     <!-- Proxy groups -->
     <string name="proxy_groups_title">代理分组</string>
     <string name="proxy_no_groups">未找到代理分组。</string>
+    <string name="proxy_groups_refresh_failed">无法加载代理分组。</string>
+    <string name="proxy_groups_refresh_stale">刷新失败，正在显示上次加载的代理分组。</string>
     <string name="proxy_no_subscription_hint">未选择订阅\n请在首页添加</string>
     <string name="proxy_groups_disconnected">在首页连接 VPN 后将显示代理分组。</string>
     <string name="proxy_groups_connecting">正在连接，引擎启动后将显示代理分组。</string>
@@ -222,6 +224,24 @@
     <string name="settings_show_exit_ip_desc">在首页通过 ip.sb、ipwho.is 或 ipinfo.io 查询公网 IP</string>
     <string name="settings_start_on_boot">开机自启动</string>
     <string name="settings_start_on_boot_desc">开机后自动连接 VPN。部分手机还需要在系统设置里允许 Meow 自启动。</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_desc">通过 VPN 转发 IPv6。默认关闭，重新连接后生效。</string>
+    <string name="settings_captive_portal">公共 Wi-Fi 认证直连</string>
+    <string name="settings_captive_portal_summary_on_builtin">已开启 · 内置 %1$d 条规则</string>
+    <string name="settings_captive_portal_summary_on_custom">已开启 · 内置 %1$d 条，自定义 %2$d 条</string>
+    <string name="settings_captive_portal_summary_off">已关闭</string>
+    <string name="settings_captive_portal_enable">启用认证直连</string>
+    <string name="settings_captive_portal_desc">公共 Wi-Fi 登录页与网络检测跳过 VPN 和 Fake-IP，通过当前网络 DNS 直连。重新连接后生效。</string>
+    <string name="settings_captive_portal_rules_hint">支持输入域名、+.后缀、网址，或 DOMAIN / DOMAIN-SUFFIX 规则。</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">添加规则</string>
+    <string name="settings_captive_portal_rule_remove">删除规则</string>
+    <string name="settings_captive_portal_rule_invalid">格式无效，请输入域名、+.后缀、网址或 DOMAIN / DOMAIN-SUFFIX 规则</string>
+    <string name="settings_captive_portal_rule_duplicate">该规则已存在</string>
+    <string name="settings_captive_portal_custom_header">自定义规则</string>
+    <string name="settings_captive_portal_custom_empty">暂无自定义规则</string>
+    <string name="settings_captive_portal_builtin_header">内置规则（%1$d）</string>
+    <string name="settings_captive_portal_builtin_desc">常见公共 Wi-Fi 登录页与设备网络检测域名（只读）。</string>
     <string name="boot_connect_title">开机未能自动连接</string>
     <string name="boot_connect_text">点按以连接</string>
     <string name="settings_privacy_policy">隐私政策</string>

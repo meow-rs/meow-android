@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.madeye.meow.boot.StartOnBootPreference
 import io.github.madeye.meow.preference.BuiltinDnsPreference
+import io.github.madeye.meow.preference.CaptivePortalConfig
+import io.github.madeye.meow.preference.CaptivePortalPreference
 import io.github.madeye.meow.preference.ExitIpPreference
+import io.github.madeye.meow.preference.Ipv6Preference
 import io.github.madeye.meow.preference.ThemeMode
 import io.github.madeye.meow.preference.ThemeModePreference
 import io.github.madeye.meow.ui.util.AppVersions
@@ -30,6 +33,12 @@ data class SettingsUiState(
     val showExitIp: Boolean = false,
     /** Settings' "Built-in DNS" switch; a running VPN follows it. */
     val builtinDns: Boolean = true,
+    /** Settings' captive-portal bypass switch (default on); reconnect to apply. */
+    val captivePortalBypass: Boolean = true,
+    /** User-added custom captive-portal bypass rules (`example.com` or `+.example.com`). */
+    val captivePortalRules: List<String> = emptyList(),
+    /** Settings' IPv6 switch. Off until the user turns it on; the next connect applies it. */
+    val ipv6: Boolean = false,
     /** Settings' "Start on boot" switch: connect the VPN once the device boots. */
     val startOnBoot: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -54,6 +63,8 @@ class SettingsViewModel(
     private val versions: AppVersions,
     private val exitIp: ExitIpPreference,
     private val builtinDns: BuiltinDnsPreference,
+    private val captivePortal: CaptivePortalPreference,
+    private val ipv6: Ipv6Preference,
     private val theme: ThemeModePreference,
     private val startOnBoot: StartOnBootPreference,
     /**
@@ -71,13 +82,15 @@ class SettingsViewModel(
     private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
 
-    /** The switches, as (show exit IP, built-in DNS, start on boot). */
+    /** The switches, as (show exit IP, built-in DNS, captive portal, start on boot, IPv6). */
     private val switches = combine(
         exitIp.enabled,
         builtinDns.enabled,
+        captivePortal.config,
         startOnBoot.enabled,
-    ) { showExitIp, builtin, onBoot ->
-        Triple(showExitIp == true, builtin != false, onBoot)
+        ipv6.enabled,
+    ) { showExitIp, builtin, portal, onBoot, ipv6On ->
+        SwitchPositions(showExitIp == true, builtin != false, portal, onBoot, ipv6On)
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -86,13 +99,16 @@ class SettingsViewModel(
         checking,
         update,
         theme.mode,
-    ) { (app, engine), (showExitIp, builtin, onBoot), isChecking, newer, mode ->
+    ) { (app, engine), switches, isChecking, newer, mode ->
         SettingsUiState(
             appVersion = app,
             engineVersion = engine,
-            showExitIp = showExitIp,
-            builtinDns = builtin,
-            startOnBoot = onBoot,
+            showExitIp = switches.showExitIp,
+            builtinDns = switches.builtinDns,
+            captivePortalBypass = switches.captivePortal.enabled,
+            captivePortalRules = switches.captivePortal.customDomains,
+            ipv6 = switches.ipv6,
+            startOnBoot = switches.startOnBoot,
             themeMode = mode,
             checkingForUpdate = isChecking,
             update = newer,
@@ -109,6 +125,14 @@ class SettingsViewModel(
     fun onShowExitIpChange(show: Boolean) = exitIp.set(show)
 
     fun onBuiltinDnsChange(enabled: Boolean) = builtinDns.set(enabled)
+
+    fun onIpv6Change(enabled: Boolean) {
+        try {
+            ipv6.set(enabled)
+        } catch (e: IOException) {
+            Timber.w(e, "saving the IPv6 switch failed")
+        }
+    }
 
     fun onThemeModeChange(mode: ThemeMode) = theme.set(mode)
 
@@ -140,3 +164,12 @@ class SettingsViewModel(
         update.value = null
     }
 }
+
+/** One sample of the switches Settings shows. */
+private data class SwitchPositions(
+    val showExitIp: Boolean,
+    val builtinDns: Boolean,
+    val captivePortal: CaptivePortalConfig,
+    val startOnBoot: Boolean,
+    val ipv6: Boolean,
+)

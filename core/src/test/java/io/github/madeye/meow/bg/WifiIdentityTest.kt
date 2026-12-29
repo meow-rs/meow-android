@@ -62,4 +62,37 @@ class WifiIdentityTest {
         assertFalse(generations.accepts(first))
         assertTrue(generations.accepts(next))
     }
+
+    @Test fun dnsPrecedesRedialAndLinkChangesNeedNoSnapshotConsumer() {
+        val events = mutableListOf<String>()
+        val tracker = PhysicalGeneration<String> { events += "dns:$it" }
+        fun change(network: String?, vararg dns: String) {
+            tracker.publish(network, dns.toList()) { events += "network:$network" }
+        }
+        change("a", "first")
+        change("a", "first")
+        tracker.updateDns(listOf("second"))
+        change("b", "third")
+        change("c", "third")
+        change(null)
+        change(null)
+        tracker.stop()
+        change("a")
+        assertEquals(listOf(
+            "dns:[first]", "network:a", "dns:[second]", "dns:[third]", "network:b",
+            "network:c", "dns:[]", "network:null", "dns:[]", "network:a",
+        ), events)
+    }
+
+    @Test fun underlyingNetworkReplaysTheLatestSelectionOnlyWhileAttached() {
+        val underlying = UnderlyingNetwork<String>()
+        val events = mutableListOf<String?>()
+        underlying.update("old")
+        underlying.update("active")
+        underlying.observe { events += it }
+        underlying.update(null)
+        underlying.observe(null)
+        underlying.update("later")
+        assertEquals(listOf("active", null), events)
+    }
 }

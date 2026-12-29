@@ -175,14 +175,19 @@ fn run(id: i64, proxy_name: &str, kind: &str, arg: &str) -> String {
             "engine-stopped",
             "the engine is not running",
         )),
-        Some(tunnel) => crate::get_runtime().block_on(async {
-            tokio::select! {
-                result = probe_through(&tunnel, proxy_name, kind, arg) => result,
-                () = token.cancelled() => {
-                    Err(ProbeError::new("cancelled", "cancelled"))
+        Some(tunnel) => {
+            let proxy_name = proxy_name.to_owned();
+            let kind = kind.to_owned();
+            let arg = arg.to_owned();
+            crate::block_on_worker(async move {
+                tokio::select! {
+                    result = probe_through(&tunnel, &proxy_name, &kind, &arg) => result,
+                    () = token.cancelled() => {
+                        Err(ProbeError::new("cancelled", "cancelled"))
+                    }
                 }
-            }
-        }),
+            })
+        }
     };
     inflight().finish(id);
     answer(result)
@@ -325,7 +330,13 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("config.yaml"), profile).unwrap();
         *crate::HOME_DIR.lock() = Some(home.to_str().unwrap().to_string());
-        let started = crate::start_engine(None, None, None, crate::engine::DnsUpstreams::Builtin);
+        let started = crate::start_engine(
+            None,
+            None,
+            None,
+            crate::engine::DnsUpstreams::Builtin,
+            false,
+        );
         let error = crate::get_error();
         let routed = crate::engine::tunnel().map(|tunnel| {
             let rt = crate::get_runtime();

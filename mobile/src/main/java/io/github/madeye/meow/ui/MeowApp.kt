@@ -67,6 +67,8 @@ import io.github.madeye.meow.traffic.TrafficRow
 import io.github.madeye.meow.ui.components.MeowScaffold
 import io.github.madeye.meow.ui.nav.Dest
 import io.github.madeye.meow.ui.nav.TABS
+import io.github.madeye.meow.ui.screens.captiveportal.CaptivePortalScreen
+import io.github.madeye.meow.ui.screens.captiveportal.CaptivePortalViewModel
 import io.github.madeye.meow.ui.screens.connections.ConnectionDetailScreen
 import io.github.madeye.meow.ui.screens.connections.ConnectionDetailViewModel
 import io.github.madeye.meow.ui.screens.connections.ConnectionsActions
@@ -252,6 +254,7 @@ private fun MeowNavHost(
             SettingsRoute(
                 snackbarHost = snackbarHost,
                 onPerAppProxy = { navController.navigate(Dest.PerAppProxy) },
+                onCaptivePortal = { navController.navigate(Dest.CaptivePortal) },
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
@@ -279,6 +282,9 @@ private fun MeowNavHost(
         composable<Dest.ProxyEdit> { ProxyEditRoute(onBack = navController::popBackStack) }
         composable<Dest.PerAppProxy> {
             PerAppProxyRoute(snackbarHost = snackbarHost, onBack = navController::popBackStack)
+        }
+        composable<Dest.CaptivePortal> {
+            CaptivePortalRoute(onBack = navController::popBackStack)
         }
         composable<Dest.YamlEditor> { entry ->
             YamlEditorRoute(
@@ -720,6 +726,7 @@ private fun ProxyGroupsRoute(
             onToggleExpanded = viewModel::onToggleExpanded,
             onSelectNode = viewModel::onSelectNode,
             onTestGroup = viewModel::onTestGroup,
+            onRetry = viewModel::onRetry,
             onOpenNode = onOpenNode,
         )
     }
@@ -849,6 +856,7 @@ private fun narrowed(
 private fun SettingsRoute(
     snackbarHost: SnackbarHostState,
     onPerAppProxy: () -> Unit,
+    onCaptivePortal: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = AppGraph.viewModelFactory)
@@ -877,8 +885,10 @@ private fun SettingsRoute(
             state = state,
             contentPadding = padding,
             onPerAppProxy = onPerAppProxy,
+            onCaptivePortal = onCaptivePortal,
             onShowExitIpChange = viewModel::onShowExitIpChange,
             onBuiltinDnsChange = viewModel::onBuiltinDnsChange,
+            onIpv6Change = viewModel::onIpv6Change,
             onStartOnBootChange = viewModel::onStartOnBootChange,
             onThemeModeChange = viewModel::onThemeModeChange,
             onPrivacyPolicy = {
@@ -912,6 +922,25 @@ private fun SettingsRoute(
         )
     }
     SnackbarHost(snackbarHost)
+}
+
+@Composable
+private fun CaptivePortalRoute(onBack: () -> Unit) {
+    val viewModel: CaptivePortalViewModel = viewModel(factory = AppGraph.viewModelFactory)
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    MeowScaffold(
+        title = stringResource(R.string.settings_captive_portal),
+        navigationIcon = { BackButton(onBack) },
+    ) { padding ->
+        CaptivePortalScreen(
+            state = state,
+            contentPadding = padding,
+            onEnabledChange = viewModel::onEnabledChange,
+            onAddRule = viewModel::onAddRule,
+            onRemoveRule = viewModel::onRemoveRule,
+        )
+    }
 }
 
 @Composable

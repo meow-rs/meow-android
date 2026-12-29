@@ -17,7 +17,9 @@ import io.github.madeye.meow.net.IpGeoLookup
 import io.github.madeye.meow.net.ProxyProber
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsPreference
+import io.github.madeye.meow.preference.CaptivePortalPreference
 import io.github.madeye.meow.preference.ExitIpPreference
+import io.github.madeye.meow.preference.Ipv6Preference
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.preference.ThemeModePreference
 import io.github.madeye.meow.repo.ConfigValidator
@@ -27,6 +29,7 @@ import io.github.madeye.meow.repo.ProfileRepository
 import io.github.madeye.meow.repo.TrafficHistoryRepository
 import io.github.madeye.meow.traffic.TrafficGroup
 import io.github.madeye.meow.traffic.TrafficLedgerReader
+import io.github.madeye.meow.ui.screens.captiveportal.CaptivePortalViewModel
 import io.github.madeye.meow.ui.screens.connections.AppLabels
 import io.github.madeye.meow.ui.screens.connections.ConnectionDetailViewModel
 import io.github.madeye.meow.ui.screens.connections.ConnectionsViewModel
@@ -100,6 +103,10 @@ object AppGraph {
     val builtinDns: BuiltinDnsPreference by lazy {
         BuiltinDnsPreference(scope) { vpn.applyBuiltinDns(it) }
     }
+    /** Settings' captive-portal bypass switch and custom rules. The next VPN connect reads the file. */
+    val captivePortal: CaptivePortalPreference by lazy { CaptivePortalPreference() }
+    /** Settings' IPv6 switch. The next VPN connect reads the file. */
+    val ipv6: Ipv6Preference by lazy { Ipv6Preference() }
     val exitIpLookup: ExitIpLookup by lazy { ExitIpLookup() }
     val ipGeoLookup: IpGeoLookup by lazy { IpGeoLookup { MeowInstance.homeDir(appContext) } }
     val logbookReader: LogbookReader by lazy { LogbookReader { MeowInstance.homeDir(appContext) } }
@@ -205,6 +212,8 @@ object AppGraph {
                     appVersions,
                     showExitIp,
                     builtinDns,
+                    captivePortal,
+                    ipv6,
                     themeMode,
                     startOnBoot,
                     // Null in the Play build, which may only update through
@@ -220,6 +229,9 @@ object AppGraph {
 
                 PerAppProxyViewModel::class.java ->
                     PerAppProxyViewModel(perApp, installedApps, analytics)
+
+                CaptivePortalViewModel::class.java ->
+                    CaptivePortalViewModel(captivePortal)
 
                 YamlEditorViewModel::class.java ->
                     YamlEditorViewModel(extras.createSavedStateHandle(), profiles, configValidator, analytics)

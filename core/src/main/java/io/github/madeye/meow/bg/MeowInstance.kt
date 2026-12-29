@@ -9,6 +9,8 @@ import io.github.madeye.meow.core.MeowCore
 import io.github.madeye.meow.database.ClashProfile
 import io.github.madeye.meow.preference.ApiSecretStore
 import io.github.madeye.meow.preference.BuiltinDnsStore
+import io.github.madeye.meow.preference.CaptivePortalStore
+import io.github.madeye.meow.preference.Ipv6Store
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.traffic.TrafficNetwork
 import java.time.Instant
@@ -72,6 +74,7 @@ class MeowInstance(val profile: ClashProfile) {
     // Set once the engine is up, for the Statistics screen; see sessionStats.
     @Volatile private var meter: NetworkTrafficMeter? = null
     private var networks: DefaultNetwork? = null
+    internal val underlying = UnderlyingNetwork<Network>()
 
     // JNI startup blocks while loading remote proxy/rule providers. Keep it
     // off the service's main thread so lifecycle callbacks remain responsive.
@@ -100,12 +103,30 @@ class MeowInstance(val profile: ClashProfile) {
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
         // Settings' "Built-in DNS" switch; off follows the profile's `dns:`.
         val builtinDns = BuiltinDnsStore.default.load()
+        // Settings' IPv6 switch overrides the profile's `ipv6:`. Off unless
+        // the user turned it on; the TUN is built from the value the engine
+        // records (see [tunIpv6]).
+        val ipv6 = Ipv6Store.default.load()
+        // Settings' captive-portal bypass switch (default on) plus any
+        // user-configured custom rules.
+        val captivePortal = CaptivePortalStore.default.load()
         // A fresh secret per start, so no other app on the device can use the
         // API; a profile that sets `secret:` keeps its own instead.
         // Before the start, so the traffic ledger counts days in the
-        // device's zone from its first flush.
+        // device's zone from its first flush, and `system` DNS upstreams
+        // (including built-in captive-portal exemptions) already know the
+        // physical network's DHCP DNS servers.
         pushTimeZone()
-        val result = MeowCore.nativeStartEngine("127.0.0.1:9090", ApiSecretStore.mint(), routeMode, builtinDns)
+        MeowCore.nativeSetSystemDns(currentSystemDns(context).toTypedArray())
+        val result = MeowCore.nativeStartEngine(
+            "127.0.0.1:9090",
+            ApiSecretStore.mint(),
+            routeMode,
+            builtinDns,
+            ipv6,
+            captivePortal.enabled,
+            captivePortal.customDomains.toTypedArray(),
+        )
         if (result != 0) {
             throw RuntimeException("Failed to start engine: ${MeowCore.nativeGetLastError()}")
         }
@@ -117,7 +138,11 @@ class MeowInstance(val profile: ClashProfile) {
         }
         val meter = NetworkTrafficMeter(startedAt = System.currentTimeMillis())
         var outbound: Network? = null
-        networks = DefaultNetwork(context) { network, capabilities ->
+        networks = DefaultNetwork(
+            context = context,
+            onDnsServers = { servers -> MeowCore.nativeSetSystemDns(servers.toTypedArray()) },
+        ) { network, capabilities ->
+            underlying.update(network)
             // Every network change also re-reads the zone: one that moves
             // the device to another is, more often than not, a trip.
             pushTimeZone()
@@ -163,7 +188,7 @@ class MeowInstance(val profile: ClashProfile) {
         )
     }
 
-    /** Whether the started engine's profile lets the VPN carry IPv6. */
+    /** Whether the started engine's IPv6 switch lets the VPN carry IPv6. */
     fun tunIpv6(): Boolean = MeowCore.nativeTunIpv6()
 
     fun startTun2Socks(vpnService: android.net.VpnService, fd: Int) {
@@ -201,5 +226,22 @@ class MeowInstance(val profile: ClashProfile) {
         prevRx = rx
         lastUpdate = now
         return stats
+    }
+}
+
+/** Establishment can follow the first handover. Replay it without registering
+ * another physical network callback on API 24–28. */
+internal class UnderlyingNetwork<T> {
+    private var current: T? = null
+    private var declare: ((T?) -> Unit)? = null
+
+    @Synchronized fun update(network: T?) {
+        current = network
+        declare?.invoke(network)
+    }
+
+    @Synchronized fun observe(listener: ((T?) -> Unit)?) {
+        declare = listener
+        if (current != null) listener?.invoke(current)
     }
 }
