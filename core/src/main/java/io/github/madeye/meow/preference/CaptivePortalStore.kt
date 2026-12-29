@@ -54,6 +54,40 @@ val BUILTIN_CAPTIVE_PORTAL_DOMAINS: List<String> = listOf(
 )
 
 /**
+ * User-selectable rule type in the captive-portal bypass editor.
+ */
+enum class CaptivePortalRuleType {
+    /** Exact domain match (`DOMAIN`, e.g. `auth.wis.ruijie.com.cn`). */
+    Domain,
+
+    /** Domain and subdomain match (`DOMAIN-SUFFIX`, stored as `+.wiwide.com`). */
+    DomainSuffix,
+
+    /** IPv4 / IPv6 address or CIDR (`IP-CIDR` / `IP-CIDR6`, e.g. `1.2.3.4/32`). */
+    IpCidr,
+}
+
+/**
+ * Display parts for a canonical captive-portal rule: a Clash-style type badge
+ * (`DOMAIN`, `DOMAIN-SUFFIX`, `IP-CIDR`, or `IP-CIDR6`) and its payload.
+ */
+data class CaptivePortalRuleDisplay(
+    val typeBadge: String,
+    val payload: String,
+)
+
+fun captivePortalRuleDisplay(canonical: String): CaptivePortalRuleDisplay = when {
+    canonical.startsWith("+.") ->
+        CaptivePortalRuleDisplay("DOMAIN-SUFFIX", canonical.removePrefix("+."))
+    '/' in canonical && ':' in canonical ->
+        CaptivePortalRuleDisplay("IP-CIDR6", canonical)
+    '/' in canonical ->
+        CaptivePortalRuleDisplay("IP-CIDR", canonical)
+    else ->
+        CaptivePortalRuleDisplay("DOMAIN", canonical)
+}
+
+/**
  * Normalizes a user-supplied captive-portal bypass rule into canonical syntax:
  * - Exact host (`auth.wis.ruijie.com.cn`)
  * - Subdomain suffix (`+.wiwide.com`)
@@ -89,10 +123,7 @@ fun normalizeCaptivePortalRule(raw: String): String? {
     if (trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true)
     ) {
-        val afterScheme = trimmed.substringAfter("://")
-        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
-        val hostPort = authority.substringAfterLast('@')
-        val host = stripOptionalPort(hostPort) ?: return null
+        val host = extractHttpHost(trimmed) ?: return null
         return parseHostOrIp(host)
     }
 
@@ -112,6 +143,96 @@ fun normalizeCaptivePortalRule(raw: String): String? {
 
     val host = stripOptionalPort(trimmed) ?: return null
     return parseHostOrIp(host)
+}
+
+/**
+ * Normalizes a user-supplied rule according to an explicitly chosen
+ * [CaptivePortalRuleType] from the UI type selector.
+ *
+ * - [CaptivePortalRuleType.Domain]: exact domain, `host:port`, HTTP(S) URL
+ *   with a domain host, or `DOMAIN,...`.
+ * - [CaptivePortalRuleType.DomainSuffix]: bare domain (`example.com` →
+ *   `+.example.com`), wildcard suffix (`+.` / `*.` / `.`), `host:port`,
+ *   HTTP(S) URL with a domain host, or `DOMAIN-SUFFIX,...`.
+ * - [CaptivePortalRuleType.IpCidr]: IPv4/IPv6 literal, `IP:port`, `[IPv6]:port`,
+ *   CIDR, HTTP(S) IP URL, or `IP-CIDR` / `IP-CIDR6`.
+ */
+fun normalizeCaptivePortalRule(raw: String, type: CaptivePortalRuleType): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+
+    val comma = trimmed.indexOf(',')
+    if (comma >= 0) {
+        val kind = trimmed.substring(0, comma).trim()
+        val payload = trimmed.substring(comma + 1).substringBefore(',').trim()
+        return when (type) {
+            CaptivePortalRuleType.Domain ->
+                if (kind.equals("DOMAIN", ignoreCase = true)) normalizeDomainHost(payload) else null
+            CaptivePortalRuleType.DomainSuffix ->
+                if (kind.equals("DOMAIN-SUFFIX", ignoreCase = true)) {
+                    normalizeDomainHost(payload)?.let { "+.$it" }
+                } else {
+                    null
+                }
+            CaptivePortalRuleType.IpCidr -> when {
+                kind.equals("IP-CIDR", ignoreCase = true) ->
+                    normalizeIpCidr(payload, allowV4 = true, allowV6 = false)
+                kind.equals("IP-CIDR6", ignoreCase = true) ->
+                    normalizeIpCidr(payload, allowV4 = false, allowV6 = true)
+                else -> null
+            }
+        }
+    }
+
+    val isHttp = trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+
+    return when (type) {
+        CaptivePortalRuleType.Domain -> {
+            if (isHttp) {
+                val host = extractHttpHost(trimmed) ?: return null
+                normalizeDomainHost(host)
+            } else if (trimmed.startsWith("+.") || trimmed.startsWith("*.") || trimmed.startsWith(".") || '/' in trimmed) {
+                null
+            } else {
+                val host = stripOptionalPort(trimmed) ?: return null
+                normalizeDomainHost(host)
+            }
+        }
+
+        CaptivePortalRuleType.DomainSuffix -> {
+            val host = when {
+                isHttp -> extractHttpHost(trimmed) ?: return null
+                trimmed.startsWith("+.") -> trimmed.substring(2)
+                trimmed.startsWith("*.") -> trimmed.substring(2)
+                trimmed.startsWith(".") -> trimmed.substring(1)
+                '/' in trimmed -> return null
+                else -> stripOptionalPort(trimmed) ?: return null
+            }
+            normalizeDomainHost(host)?.let { "+.$it" }
+        }
+
+        CaptivePortalRuleType.IpCidr -> {
+            when {
+                isHttp -> {
+                    val host = extractHttpHost(trimmed) ?: return null
+                    normalizeIpCidr(host, allowV4 = true, allowV6 = true)
+                }
+                '/' in trimmed -> normalizeIpCidr(trimmed, allowV4 = true, allowV6 = true)
+                else -> {
+                    val host = stripOptionalPort(trimmed) ?: return null
+                    normalizeIpCidr(host, allowV4 = true, allowV6 = true)
+                }
+            }
+        }
+    }
+}
+
+private fun extractHttpHost(url: String): String? {
+    val afterScheme = url.substringAfter("://")
+    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    val hostPort = authority.substringAfterLast('@')
+    return stripOptionalPort(hostPort)
 }
 
 private fun parseHostOrIp(host: String): String? =

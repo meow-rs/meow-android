@@ -2,6 +2,7 @@ package io.github.madeye.meow.ui.screens.captiveportal
 
 import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
 import io.github.madeye.meow.preference.CaptivePortalPreference
+import io.github.madeye.meow.preference.CaptivePortalRuleType
 import io.github.madeye.meow.preference.CaptivePortalStore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -100,5 +101,39 @@ class CaptivePortalViewModelTest {
         vm.onRemoveRule("portal.hotel.example.com")
         runCurrent()
         assertEquals(listOf("+.campus.edu.cn", "1.2.3.5/32"), vm.uiState.value.customRules)
+    }
+
+    @Test
+    fun `enforces selected rule type when adding rules`() = runTest {
+        val vm = CaptivePortalViewModel(preference())
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("auth.hotel.cn"),
+            vm.onAddRule("auth.hotel.cn", CaptivePortalRuleType.Domain),
+        )
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("+.airport.cn"),
+            vm.onAddRule("airport.cn", CaptivePortalRuleType.DomainSuffix),
+        )
+        assertEquals(
+            AddCaptivePortalRuleResult.Added("10.10.0.0/16"),
+            vm.onAddRule("10.10.5.6/16", CaptivePortalRuleType.IpCidr),
+        )
+        assertEquals(
+            AddCaptivePortalRuleResult.Invalid,
+            vm.onAddRule("1.2.3.5", CaptivePortalRuleType.Domain),
+        )
+        assertEquals(
+            AddCaptivePortalRuleResult.Invalid,
+            vm.onAddRule("portal.hotel.cn", CaptivePortalRuleType.IpCidr),
+        )
+        runCurrent()
+
+        assertEquals(
+            listOf("auth.hotel.cn", "+.airport.cn", "10.10.0.0/16"),
+            vm.uiState.value.customRules,
+        )
     }
 }

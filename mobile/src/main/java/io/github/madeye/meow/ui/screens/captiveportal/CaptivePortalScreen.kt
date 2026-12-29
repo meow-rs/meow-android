@@ -4,19 +4,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -27,8 +32,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,12 +54,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.madeye.meow.R
 import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
 import io.github.madeye.meow.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.madeye.meow.preference.CaptivePortalPreference
+import io.github.madeye.meow.preference.CaptivePortalRuleType
+import io.github.madeye.meow.preference.captivePortalRuleDisplay
 import io.github.madeye.meow.ui.components.GlassCard
 import io.github.madeye.meow.ui.components.SectionHeader
 import io.github.madeye.meow.ui.theme.MeowTextStyles
@@ -88,8 +100,11 @@ class CaptivePortalViewModel(
         }
     }
 
-    fun onAddRule(raw: String): AddCaptivePortalRuleResult = try {
-        preference.addCustomRule(raw)
+    fun onAddRule(
+        raw: String,
+        type: CaptivePortalRuleType? = null,
+    ): AddCaptivePortalRuleResult = try {
+        preference.addCustomRule(raw, type)
     } catch (e: IOException) {
         Timber.w(e, "saving custom captive-portal rule failed")
         AddCaptivePortalRuleResult.Invalid
@@ -105,25 +120,26 @@ class CaptivePortalViewModel(
 }
 
 /**
- * Dedicated settings page for captive-portal bypass: master switch, user-added
- * custom rules, and the read-only list of built-in portal and OEM connectivity
- * check domains.
+ * Dedicated settings page for captive-portal bypass: master switch, typed
+ * user-added custom rules, and the read-only list of built-in portal domains,
+ * gateway IPs, and OEM connectivity checks.
  */
 @Composable
 fun CaptivePortalScreen(
     state: CaptivePortalUiState,
     contentPadding: PaddingValues,
     onEnabledChange: (Boolean) -> Unit,
-    onAddRule: (String) -> AddCaptivePortalRuleResult,
+    onAddRule: (String, CaptivePortalRuleType) -> AddCaptivePortalRuleResult,
     onRemoveRule: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.meow
+    var selectedType by rememberSaveable { mutableStateOf(CaptivePortalRuleType.Domain) }
     var draft by rememberSaveable { mutableStateOf("") }
     var errorRes by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun submit() {
-        when (onAddRule(draft)) {
+        when (onAddRule(draft, selectedType)) {
             is AddCaptivePortalRuleResult.Added -> {
                 draft = ""
                 errorRes = null
@@ -132,7 +148,11 @@ fun CaptivePortalScreen(
                 errorRes = R.string.settings_captive_portal_rule_duplicate
             }
             AddCaptivePortalRuleResult.Invalid -> {
-                errorRes = R.string.settings_captive_portal_rule_invalid
+                errorRes = when (selectedType) {
+                    CaptivePortalRuleType.Domain -> R.string.settings_captive_portal_invalid_domain
+                    CaptivePortalRuleType.DomainSuffix -> R.string.settings_captive_portal_invalid_suffix
+                    CaptivePortalRuleType.IpCidr -> R.string.settings_captive_portal_invalid_ip_cidr
+                }
             }
         }
     }
@@ -195,6 +215,58 @@ fun CaptivePortalScreen(
         Spacer(Modifier.height(8.dp))
         SectionHeader(stringResource(R.string.settings_captive_portal_custom_header))
         GlassCard(contentPadding = PaddingValues(16.dp)) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                CaptivePortalRuleType.entries.forEachIndexed { index, ruleType ->
+                    SegmentedButton(
+                        selected = selectedType == ruleType,
+                        onClick = {
+                            if (selectedType != ruleType) {
+                                selectedType = ruleType
+                                errorRes = null
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index,
+                            CaptivePortalRuleType.entries.size,
+                        ),
+                        // Pin active colors to primaryContainer so the selected
+                        // type reads as Meow's blue accent rather than M3's
+                        // default ginger secondary.
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .testTag("captive_portal_rule_type_${ruleType.name.lowercase()}"),
+                        icon = {},
+                    ) {
+                        Text(
+                            text = stringResource(
+                                when (ruleType) {
+                                    CaptivePortalRuleType.Domain ->
+                                        R.string.settings_captive_portal_type_domain
+                                    CaptivePortalRuleType.DomainSuffix ->
+                                        R.string.settings_captive_portal_type_suffix
+                                    CaptivePortalRuleType.IpCidr ->
+                                        R.string.settings_captive_portal_type_ip_cidr
+                                },
+                            ),
+                            maxLines = 1,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 10.sp,
+                                maxFontSize = LocalTextStyle.current.fontSize,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -208,7 +280,16 @@ fun CaptivePortalScreen(
                     },
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.settings_captive_portal_rule_placeholder),
+                            text = stringResource(
+                                when (selectedType) {
+                                    CaptivePortalRuleType.Domain ->
+                                        R.string.settings_captive_portal_placeholder_domain
+                                    CaptivePortalRuleType.DomainSuffix ->
+                                        R.string.settings_captive_portal_placeholder_suffix
+                                    CaptivePortalRuleType.IpCidr ->
+                                        R.string.settings_captive_portal_placeholder_ip_cidr
+                                },
+                            ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -247,7 +328,16 @@ fun CaptivePortalScreen(
 
             Spacer(Modifier.height(6.dp))
             Text(
-                text = stringResource(R.string.settings_captive_portal_rules_hint),
+                text = stringResource(
+                    when (selectedType) {
+                        CaptivePortalRuleType.Domain ->
+                            R.string.settings_captive_portal_hint_domain
+                        CaptivePortalRuleType.DomainSuffix ->
+                            R.string.settings_captive_portal_hint_suffix
+                        CaptivePortalRuleType.IpCidr ->
+                            R.string.settings_captive_portal_hint_ip_cidr
+                    },
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.mutedText,
             )
@@ -268,17 +358,22 @@ fun CaptivePortalScreen(
                         if (index > 0) {
                             HorizontalDivider(color = colors.border)
                         }
+                        val display = captivePortalRuleDisplay(rule)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp)
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            RuleTypeBadge(label = display.typeBadge)
                             Text(
-                                text = rule,
+                                text = display.payload,
                                 style = MaterialTheme.typography.bodyMedium.merge(MeowTextStyles.monoDigits),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .wrapContentWidth(Alignment.Start),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -318,14 +413,45 @@ fun CaptivePortalScreen(
             HorizontalDivider(color = colors.border)
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BUILTIN_CAPTIVE_PORTAL_DOMAINS.forEach { domain ->
-                    Text(
-                        text = domain,
-                        style = MaterialTheme.typography.bodySmall.merge(MeowTextStyles.monoDigits),
-                        color = colors.mutedText,
-                    )
+                BUILTIN_CAPTIVE_PORTAL_DOMAINS.forEach { rule ->
+                    val display = captivePortalRuleDisplay(rule)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RuleTypeBadge(label = display.typeBadge, muted = true)
+                        Text(
+                            text = display.payload,
+                            style = MaterialTheme.typography.bodySmall.merge(MeowTextStyles.monoDigits),
+                            color = colors.mutedText,
+                            modifier = Modifier
+                                .weight(1f)
+                                .wrapContentWidth(Alignment.Start),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RuleTypeBadge(
+    label: String,
+    muted: Boolean = false,
+) {
+    val colors = MaterialTheme.meow
+    val tint = if (muted) colors.mutedText else colors.accent
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.merge(MeowTextStyles.monoDigits),
+        color = tint,
+        maxLines = 1,
+        modifier = Modifier
+            .background(tint.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }

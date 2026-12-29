@@ -937,7 +937,7 @@ private fun CaptivePortalRoute(onBack: () -> Unit) {
             state = state,
             contentPadding = padding,
             onEnabledChange = viewModel::onEnabledChange,
-            onAddRule = viewModel::onAddRule,
+            onAddRule = { raw, type -> viewModel.onAddRule(raw, type) },
             onRemoveRule = viewModel::onRemoveRule,
         )
     }
