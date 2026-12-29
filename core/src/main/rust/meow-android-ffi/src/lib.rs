@@ -892,7 +892,10 @@ mod tests {
         let previous = super::HOME_DIR.lock().take();
         let result = super::validate_config("rules: ['MATCH,DIRECT']".into());
         *super::HOME_DIR.lock() = previous;
-        assert_eq!(result.unwrap_err().to_string(), "engine home is not prepared");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "engine home is not prepared"
+        );
     }
 
     #[test]
