@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.madeye.meow.boot.StartOnBootPreference
-import io.github.madeye.meow.preference.AddCaptivePortalRuleResult
 import io.github.madeye.meow.preference.BuiltinDnsPreference
 import io.github.madeye.meow.preference.CaptivePortalConfig
 import io.github.madeye.meow.preference.CaptivePortalPreference
@@ -126,29 +125,6 @@ class SettingsViewModel(
     fun onShowExitIpChange(show: Boolean) = exitIp.set(show)
 
     fun onBuiltinDnsChange(enabled: Boolean) = builtinDns.set(enabled)
-
-    fun onCaptivePortalBypassChange(enabled: Boolean) {
-        try {
-            captivePortal.setEnabled(enabled)
-        } catch (e: IOException) {
-            Timber.w(e, "saving the captive-portal bypass switch failed")
-        }
-    }
-
-    fun onAddCaptivePortalRule(raw: String): AddCaptivePortalRuleResult = try {
-        captivePortal.addCustomRule(raw)
-    } catch (e: IOException) {
-        Timber.w(e, "saving custom captive-portal rule failed")
-        AddCaptivePortalRuleResult.Invalid
-    }
-
-    fun onRemoveCaptivePortalRule(rule: String) {
-        try {
-            captivePortal.removeCustomRule(rule)
-        } catch (e: IOException) {
-            Timber.w(e, "removing custom captive-portal rule failed")
-        }
-    }
 
     fun onIpv6Change(enabled: Boolean) {
         try {
