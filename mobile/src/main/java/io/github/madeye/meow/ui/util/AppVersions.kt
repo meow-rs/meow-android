@@ -19,7 +19,7 @@ class AppVersions(private val context: Context) {
     suspend fun read(): Pair<String, String> = withContext(Dispatchers.IO) {
         val app = try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            "${info.versionName} (${info.versionCodeCompat()})"
+            formatAppVersion(info.versionName, info.versionCodeCompat())
         } catch (e: Exception) {
             // Dead-system binder failures too — a blank version beats an
             // uncaught-coroutine crash in SettingsViewModel's launch.
@@ -38,4 +38,19 @@ class AppVersions(private val context: Context) {
             @Suppress("DEPRECATION")
             versionCode.toLong()
         }
+}
+
+/**
+ * Formats the version string shown in Settings' "Version" row.
+ *
+ * Tagged releases append `versionCode` (e.g. `1.0.12 (1000029)`). Builds whose
+ * `versionName` already carries `+build` metadata (such as rolling alphas like
+ * `1.0.12+alpha.c7c3cd9`, where `versionCode` does not change between commits)
+ * drop the redundant `(versionCode)` suffix so it stays compact on narrow
+ * screens.
+ */
+internal fun formatAppVersion(versionName: String?, versionCode: Long): String {
+    val name = versionName?.trim().orEmpty()
+    if (name.isEmpty()) return ""
+    return if ('+' in name) name else "$name ($versionCode)"
 }
