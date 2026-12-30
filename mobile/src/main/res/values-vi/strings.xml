@@ -257,6 +257,12 @@
     <string name="settings_version_unavailable">Không khả dụng</string>
     <string name="settings_check_updates">Kiểm tra cập nhật</string>
     <string name="settings_updates_github">Tìm bản phát hành mới nhất trên GitHub</string>
+    <string name="settings_updates_github_alpha">Tìm bản Prerelease-Alpha mới nhất trên GitHub</string>
+    <string name="settings_update_channel">Kênh cập nhật</string>
+    <string name="update_channel_stable">Ổn định</string>
+    <string name="update_channel_stable_desc">Các bản phát hành chính thức trên GitHub</string>
+    <string name="update_channel_alpha">Thử nghiệm (Alpha)</string>
+    <string name="update_channel_alpha_desc">Bản dựng thử nghiệm liên tục từ nhánh main (Prerelease-Alpha)</string>
     <string name="settings_updates_play">Mở Meow trên Google Play</string>
     <string name="settings_update_latest">Bạn đang dùng phiên bản mới nhất (%1$s)</string>
     <string name="settings_update_failed">Không thể kiểm tra cập nhật: %1$s</string>

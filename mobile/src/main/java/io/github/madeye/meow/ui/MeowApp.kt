@@ -891,6 +891,7 @@ private fun SettingsRoute(
             onIpv6Change = viewModel::onIpv6Change,
             onStartOnBootChange = viewModel::onStartOnBootChange,
             onThemeModeChange = viewModel::onThemeModeChange,
+            onUpdateChannelChange = viewModel::onUpdateChannelChange,
             onPrivacyPolicy = {
                 if (!context.openUrl("https://meow-rs.github.io/meow-android/privacy-policy.html")) {
                     scope.launch { snackbarHost.showSnackbar(noApp) }

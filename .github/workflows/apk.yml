@@ -2,16 +2,21 @@ name: APK
 
 # Installable build for phones: the R8-minified release variant for
 # arm64-v8a, so R8 keep-rule regressions surface before a release is cut.
-# On `main` the `sign` job signs it with the release key, so it updates a
-# GitHub release in place and the other way round. Anywhere else (PRs, a
-# dispatch on a branch) it is signed with a throwaway key generated per run:
-# installing that one means uninstalling any other Meow build first.
+# On `main` the `sign` job signs it with the release key (so it updates a
+# GitHub release in place and the other way round) and `publish` attaches it
+# to the rolling `Prerelease-Alpha` pre-release, modelled on meow-rs's
+# `alpha.yml`. Anywhere else (PRs, a dispatch on a branch) it is signed with
+# a throwaway key generated per run: installing that one means uninstalling
+# any other Meow build first.
 on:
   push:
     branches: [master, main]
   pull_request:
     branches: [master, main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: apk-${{ github.ref }}
@@ -63,8 +68,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       # No KEYSTORE_PATH, so AGP leaves the release APK unsigned.
+      # On `main`, append `+alpha.<sha>` build metadata to `versionName` while
+      # keeping `versionCode` unchanged so installs upgrade in place over the
+      # latest GitHub release and in-app SemVer checks do not prompt a downgrade.
       - name: Build release APK (arm64-v8a)
-        run: ./gradlew :mobile:assembleRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            extra_args+=("-PVERSION_SUFFIX=+alpha.${GITHUB_SHA::7}")
+          fi
+          ./gradlew :mobile:assembleRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release "${extra_args[@]}"
 
       - name: Align
         run: |
@@ -108,7 +122,7 @@ jobs:
   # never shares a runner with the Gradle and cargo build scripts.
   sign:
     needs: apk
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository == 'meow-rs/meow-android'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -129,15 +143,130 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          apk="meow-${GITHUB_SHA::7}-arm64-v8a.apk"
-          .github/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/aligned.apk" "$apk"
-          echo "APK=$apk" >> "$GITHUB_ENV"
+          set -euo pipefail
+          mkdir -p dist
+          apk="meow-alpha-${GITHUB_SHA::7}-arm64-v8a.apk"
+          .github/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/aligned.apk" "dist/$apk"
+          (cd dist && sha256sum "$apk" > "$apk.sha256")
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: meow-arm64-v8a-apk
-          path: ${{ env.APK }}
+          path: dist/*
           retention-days: 14
           # An APK is already a zip.
           compression-level: 0
+
+  # Publishes the signed `main` APK to the rolling `Prerelease-Alpha` release
+  # without access to the `release` environment's signing secrets.
+  publish:
+    name: Update Prerelease-Alpha
+    needs: sign
+    if: github.ref == 'refs/heads/main' && github.repository == 'meow-rs/meow-android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: Prerelease-Alpha
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history + tags for the changelog and tag move
+
+      - name: Skip if a newer commit has landed on main
+        id: fresh
+        run: |
+          set -euo pipefail
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          # workflow_dispatch may re-run a commit; only guard pushes.
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "main moved to ${head}; leaving ${TAG} to that run."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.fresh.outputs.stale != 'true'
+        with:
+          name: meow-arm64-v8a-apk
+          path: dist
+
+      - name: Write release notes
+        if: steps.fresh.outputs.stale != 'true'
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::7}"
+          built=$(date -u +'%Y-%m-%d %H:%M UTC')
+          code=$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' buildSrc/src/main/kotlin/Helpers.kt)
+          base=$(sed -n 's/^ *versionName = "\([0-9.]*\).*/\1/p' buildSrc/src/main/kotlin/Helpers.kt)
+          last=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA" 2>/dev/null || true)
+          {
+            echo "> **Unstable rolling build of \`main\` (arm64-v8a)** — not a release. Replaced"
+            echo "> on every push to \`main\`; use the latest stable release for anything important."
+            echo
+            echo "- Commit: [\`${short_sha}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+            echo "- Built: ${built}"
+            echo "- Version: \`${base}+alpha.${short_sha}\` (\`versionCode ${code}\`)"
+            echo "- Signing: release key (updates a GitHub release ≥ v1.0.11 in place; not Play builds)"
+            echo
+            if [ -n "$last" ]; then
+              echo "### Commits since ${last}"
+              echo
+              # `-n`, not `| head`: head closing the pipe early SIGPIPEs git
+              # and pipefail turns that into a failed step.
+              git log --no-merges --pretty='- %s (%h)' -n 50 "${last}..${GITHUB_SHA}"
+              total=$(git rev-list --no-merges --count "${last}..${GITHUB_SHA}")
+              if [ "$total" -gt 50 ]; then
+                echo "- … and $((total - 50)) more: https://github.com/${GITHUB_REPOSITORY}/compare/${last}...${GITHUB_SHA}"
+              fi
+            else
+              echo "### Commits"
+              echo
+              git log --no-merges --pretty='- %s (%h)' -n 20 "$GITHUB_SHA"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+
+      - name: Move tag and publish release
+        if: steps.fresh.outputs.stale != 'true'
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::7}"
+          title="Prerelease-Alpha (${short_sha})"
+
+          mapfile -t files < <(find dist -maxdepth 1 -type f \( -name '*.apk' -o -name '*.apk.sha256' \) | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no release assets found in dist/"
+            exit 1
+          fi
+
+          # Move the rolling tag to the built commit. It does not match `v*`
+          # in release.yml, and tags pushed with GITHUB_TOKEN never trigger
+          # workflows anyway.
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push --force origin "refs/tags/${TAG}"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$title" --notes-file "$RUNNER_TEMP/notes.md" \
+              --prerelease --latest=false
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/notes.md" \
+              --prerelease --latest=false
+          fi
+
+          # Upload first, then drop stale assets, so the release is never
+          # left empty by a failed upload.
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          new_names=$(for f in "${files[@]}"; do basename "$f"; done)
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | while read -r name; do
+            if [ -n "$name" ] && ! grep -qxF -- "$name" <<<"$new_names"; then
+              echo "deleting stale asset: $name"
+              gh release delete-asset "$TAG" "$name" --yes --repo "$GITHUB_REPOSITORY"
+            fi
+          done

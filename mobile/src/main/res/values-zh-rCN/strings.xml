@@ -257,6 +257,12 @@
     <string name="settings_version_unavailable">不可用</string>
     <string name="settings_check_updates">检查更新</string>
     <string name="settings_updates_github">从 GitHub 查询最新版本</string>
+    <string name="settings_updates_github_alpha">从 GitHub 查询最新测试版（Prerelease-Alpha）</string>
+    <string name="settings_update_channel">更新频道</string>
+    <string name="update_channel_stable">稳定版</string>
+    <string name="update_channel_stable_desc">GitHub 正式发布版本</string>
+    <string name="update_channel_alpha">测试版（Alpha）</string>
+    <string name="update_channel_alpha_desc">随 main 分支滚动构建（Prerelease-Alpha）</string>
     <string name="settings_updates_play">在 Google Play 中打开 Meow</string>
     <string name="settings_update_latest">已是最新版本（%1$s）</string>
     <string name="settings_update_failed">检查更新失败：%1$s</string>

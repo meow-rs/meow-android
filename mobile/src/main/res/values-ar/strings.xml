@@ -309,6 +309,12 @@
     <string name="settings_version_unavailable">غير متاح</string>
     <string name="settings_check_updates">البحث عن تحديثات</string>
     <string name="settings_updates_github">يستعلم من GitHub عن أحدث إصدار</string>
+    <string name="settings_updates_github_alpha">يستعلم من GitHub عن أحدث إصدار Prerelease-Alpha</string>
+    <string name="settings_update_channel">قناة التحديث</string>
+    <string name="update_channel_stable">مستقر</string>
+    <string name="update_channel_stable_desc">الإصدارات الرسمية على GitHub</string>
+    <string name="update_channel_alpha">تجريبي (Alpha)</string>
+    <string name="update_channel_alpha_desc">إصدارات تجريبية متجددة من فرع main (Prerelease-Alpha)</string>
     <string name="settings_updates_play">يفتح صفحة Meow في Google Play</string>
     <string name="settings_update_latest">أنت تستخدم أحدث إصدار (\u2068%1$s\u2069)</string>
     <string name="settings_update_failed">تعذّر البحث عن تحديثات: \u2068%1$s\u2069</string>

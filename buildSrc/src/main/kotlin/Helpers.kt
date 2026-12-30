@@ -52,10 +52,11 @@ fun Project.setupCommon() {
 
 fun Project.setupCore() {
     setupCommon()
+    val versionSuffix = (findProperty("VERSION_SUFFIX") as? String)?.trim().orEmpty()
     android.apply {
         defaultConfig {
             versionCode = 1000029
-            versionName = "1.0.12"
+            versionName = "1.0.12$versionSuffix"
         }
         compileOptions.isCoreLibraryDesugaringEnabled = true
         lint.apply {

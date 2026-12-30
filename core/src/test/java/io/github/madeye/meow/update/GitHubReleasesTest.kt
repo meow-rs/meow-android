@@ -1,5 +1,6 @@
 package io.github.madeye.meow.update
 
+import io.github.madeye.meow.preference.UpdateChannel
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -38,12 +39,18 @@ class GitHubReleasesTest {
     private fun fixture(): String =
         checkNotNull(javaClass.getResource("/github-release/latest.json")) { "missing fixture" }.readText()
 
-    private fun releases() = GitHubReleases(userAgent = "meow-android/1.0.8", url = server.url("/latest"))
+    private fun releases() = GitHubReleases(
+        userAgent = "meow-android/1.0.8",
+        url = server.url("/latest"),
+        alphaUrl = server.url("/alpha"),
+    )
 
     private fun parse(json: String) = parseRelease(Json.parseToJsonElement(json).jsonObject)
 
-    private fun latestFails(): IOException =
-        assertThrows(IOException::class.java) { runBlocking { releases().latest() } }
+    private fun parseAlpha(json: String) = parseAlphaRelease(Json.parseToJsonElement(json).jsonObject)
+
+    private fun latestFails(channel: UpdateChannel = UpdateChannel.STABLE): IOException =
+        assertThrows(IOException::class.java) { runBlocking { releases().latest(channel) } }
 
     // -------------------------------------------------------------------------
     // Fetch
@@ -74,6 +81,32 @@ class GitHubReleasesTest {
         assertEquals("/latest", request.path)
         assertEquals("application/vnd.github+json", request.getHeader("Accept"))
         assertEquals("meow-android/1.0.8", request.getHeader("User-Agent"))
+    }
+
+    @Test
+    fun `alpha channel fetches the Prerelease-Alpha endpoint and parses its body version`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{
+                    "tag_name": "Prerelease-Alpha",
+                    "name": "Prerelease-Alpha (b7925b7)",
+                    "target_commitish": "main",
+                    "html_url": "https://github.com/meow-rs/meow-android/releases/tag/Prerelease-Alpha",
+                    "body": "> **Unstable rolling build of `main` (arm64-v8a)**\n\n- Version: `1.0.12+alpha.b7925b7` (`versionCode 1000029`)\n",
+                    "assets": [
+                        {"name": "meow-alpha-b7925b7-arm64-v8a.apk.sha256", "browser_download_url": "https://example.com/sha256"},
+                        {"name": "meow-alpha-b7925b7-arm64-v8a.apk", "browser_download_url": "https://example.com/alpha.apk"}
+                    ]
+                }""",
+            ),
+        )
+
+        val release = releases().latest(UpdateChannel.ALPHA)
+
+        assertEquals("/alpha", server.takeRequest().path)
+        assertEquals("1.0.12+alpha.b7925b7", release.version)
+        assertEquals("https://github.com/meow-rs/meow-android/releases/tag/Prerelease-Alpha", release.pageUrl)
+        assertEquals("https://example.com/alpha.apk", release.apkUrl)
     }
 
     @Test
@@ -137,6 +170,78 @@ class GitHubReleasesTest {
     }
 
     // -------------------------------------------------------------------------
+    // parseAlphaRelease
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `alpha parser falls back to title, then asset filename, then commit sha`() {
+        val fromTitle = parseAlpha(
+            """{"tag_name": "Prerelease-Alpha", "name": "Prerelease-Alpha (A1B2C3D)", "html_url": "https://example.com/r"}""",
+        )
+        assertEquals("alpha.a1b2c3d", fromTitle.version)
+
+        val fromAsset = parseAlpha(
+            """{"tag_name": "Prerelease-Alpha", "name": "Prerelease-Alpha", "html_url": "https://example.com/r", "assets": [
+                {"name": "meow-alpha-deadbee-arm64-v8a.apk", "browser_download_url": "https://example.com/apk"}
+            ]}""",
+        )
+        assertEquals("alpha.deadbee", fromAsset.version)
+        assertEquals("https://example.com/apk", fromAsset.apkUrl)
+
+        val fromCommitish = parseAlpha(
+            """{"tag_name": "Prerelease-Alpha", "target_commitish": "0123456789abcdef", "html_url": "https://example.com/r"}""",
+        )
+        assertEquals("alpha.0123456", fromCommitish.version)
+    }
+
+    @Test
+    fun `alpha parser rejects a release with no identifiable commit sha`() {
+        assertThrows(IOException::class.java) {
+            parseAlpha("""{"tag_name": "Prerelease-Alpha", "target_commitish": "main", "html_url": "https://example.com/r"}""")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // isUpdateAvailable
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `stable channel uses strict SemVer and never downgrades an alpha of the same base`() {
+        val stable12 = AppRelease("1.0.12", "", "https://example.com", "https://example.com/12.apk")
+        val stable13 = AppRelease("1.0.13", "", "https://example.com", "https://example.com/13.apk")
+
+        assertFalse(isUpdateAvailable(stable12, "1.0.12", UpdateChannel.STABLE))
+        assertTrue(isUpdateAvailable(stable13, "1.0.12", UpdateChannel.STABLE))
+        assertFalse(isUpdateAvailable(stable12, "1.0.12+alpha.b7925b7", UpdateChannel.STABLE))
+        assertTrue(isUpdateAvailable(stable13, "1.0.12+alpha.b7925b7", UpdateChannel.STABLE))
+    }
+
+    @Test
+    fun `alpha channel offers new commits and upgrades from stable, but refuses older base versions`() {
+        val alphaA = AppRelease("1.0.12+alpha.b7925b7", "", "https://example.com", "https://example.com/a.apk")
+        val alphaB = AppRelease("1.0.12+alpha.abcdef1", "", "https://example.com", "https://example.com/b.apk")
+        val alphaNextBase = AppRelease("1.0.13+alpha.1111111", "", "https://example.com", "https://example.com/n.apk")
+        val alphaNoBase = AppRelease("alpha.abcdef1", "", "https://example.com", "https://example.com/nb.apk")
+
+        // Stable -> Alpha (same or newer base)
+        assertTrue(isUpdateAvailable(alphaA, "1.0.12", UpdateChannel.ALPHA))
+        assertTrue(isUpdateAvailable(alphaNextBase, "1.0.12", UpdateChannel.ALPHA))
+
+        // Alpha -> Alpha (same commit vs different commit, case-insensitive)
+        assertFalse(isUpdateAvailable(alphaA, "1.0.12+alpha.b7925b7", UpdateChannel.ALPHA))
+        assertFalse(isUpdateAvailable(alphaA, "1.0.12+alpha.B7925B7", UpdateChannel.ALPHA))
+        assertTrue(isUpdateAvailable(alphaB, "1.0.12+alpha.b7925b7", UpdateChannel.ALPHA))
+        assertTrue(isUpdateAvailable(alphaNextBase, "1.0.12+alpha.b7925b7", UpdateChannel.ALPHA))
+
+        // Installed newer stable -> older alpha base must not be offered
+        assertFalse(isUpdateAvailable(alphaB, "1.0.13", UpdateChannel.ALPHA))
+
+        // Fallback version without base version still compares commit SHAs
+        assertTrue(isUpdateAvailable(alphaNoBase, "1.0.12+alpha.b7925b7", UpdateChannel.ALPHA))
+        assertFalse(isUpdateAvailable(alphaNoBase, "1.0.12+alpha.abcdef1", UpdateChannel.ALPHA))
+    }
+
+    // -------------------------------------------------------------------------
     // isNewerVersion
     // -------------------------------------------------------------------------
 
@@ -155,6 +260,8 @@ class GitHubReleasesTest {
         assertFalse(isNewerVersion("1.1", "1.1.0"))
         assertFalse(isNewerVersion("1.1.0", "1.1"))
         assertFalse(isNewerVersion("1.0.8+build.7", "1.0.8"))
+        assertFalse(isNewerVersion("1.0.12", "1.0.12+alpha.b7925b7"))
+        assertTrue(isNewerVersion("1.0.13", "1.0.12+alpha.b7925b7"))
     }
 
     @Test

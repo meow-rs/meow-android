@@ -276,6 +276,12 @@
     <string name="settings_version_unavailable">Not available</string>
     <string name="settings_check_updates">Check for updates</string>
     <string name="settings_updates_github">Asks GitHub for the latest release</string>
+    <string name="settings_updates_github_alpha">Asks GitHub for the latest Prerelease-Alpha</string>
+    <string name="settings_update_channel">Update channel</string>
+    <string name="update_channel_stable">Stable</string>
+    <string name="update_channel_stable_desc">Official GitHub releases</string>
+    <string name="update_channel_alpha">Alpha</string>
+    <string name="update_channel_alpha_desc">Rolling builds from main (Prerelease-Alpha)</string>
     <string name="settings_updates_play">Opens Meow on Google Play</string>
     <string name="settings_update_latest">You are on the latest version (%1$s)</string>
     <string name="settings_update_failed">Update check failed: %1$s</string>
