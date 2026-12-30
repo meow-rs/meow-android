@@ -74,6 +74,7 @@ class MeowInstance(val profile: ClashProfile) {
     // Set once the engine is up, for the Statistics screen; see sessionStats.
     @Volatile private var meter: NetworkTrafficMeter? = null
     private var networks: DefaultNetwork? = null
+    internal val underlying = UnderlyingNetwork<Network>()
 
     // JNI startup blocks while loading remote proxy/rule providers. Keep it
     // off the service's main thread so lifecycle callbacks remain responsive.
@@ -141,6 +142,7 @@ class MeowInstance(val profile: ClashProfile) {
             context = context,
             onDnsServers = { servers -> MeowCore.nativeSetSystemDns(servers.toTypedArray()) },
         ) { network, capabilities ->
+            underlying.update(network)
             // Every network change also re-reads the zone: one that moves
             // the device to another is, more often than not, a trip.
             pushTimeZone()
@@ -225,4 +227,23 @@ class MeowInstance(val profile: ClashProfile) {
         lastUpdate = now
         return stats
     }
+}
+
+/** Establishment can follow the first handover. Replay it without registering
+ * another physical network callback on API 24–28. */
+internal class UnderlyingNetwork<T> {
+    private var current: T? = null
+    private var declare: ((T?) -> Unit)? = null
+
+    @Synchronized fun update(network: T?) {
+        current = network
+        declare?.invoke(network)
+    }
+
+    @Synchronized fun observe(listener: (T?) -> Unit) {
+        declare = listener
+        if (current != null) listener(current)
+    }
+
+    @Synchronized fun stop() { declare = null }
 }

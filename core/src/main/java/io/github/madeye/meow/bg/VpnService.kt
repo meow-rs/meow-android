@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
@@ -85,7 +86,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private var metered = false
     private var networkChanges: NetworkChangeRecorder? = null
     /** Keeps the declared underlying network current, below API 29 only. */
-    private var underlying: DefaultNetwork? = null
+    private var underlying: UnderlyingNetwork<Network>? = null
 
     override fun onBind(intent: Intent) = when (intent.action) {
         SERVICE_INTERFACE -> super<BaseVpnService>.onBind(intent)
@@ -240,11 +241,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // Clash Meta for Android does.
         underlying?.stop()
         underlying = if (Build.VERSION.SDK_INT < 29) {
-            DefaultNetwork(this) { network, _ ->
-                setUnderlyingNetworks(network?.let { arrayOf(it) })
-                networkChanges.declare(network)
-                Timber.d("VpnService: setUnderlyingNetworks=$network")
-            }.also { it.start() }
+            data.meowInstance!!.underlying.apply {
+                observe { network ->
+                    setUnderlyingNetworks(network?.let { arrayOf(it) })
+                    networkChanges.declare(network)
+                    Timber.d("VpnService: setUnderlyingNetworks=$network")
+                }
+            }
         } else {
             null
         }
