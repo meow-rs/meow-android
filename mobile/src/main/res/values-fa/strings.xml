@@ -273,6 +273,12 @@
     <string name="settings_version_unavailable">در دسترس نیست</string>
     <string name="settings_check_updates">بررسی به‌روزرسانی</string>
     <string name="settings_updates_github">آخرین نسخه را از GitHub بررسی می‌کند</string>
+    <string name="settings_updates_github_alpha">آخرین نسخه Prerelease-Alpha را از GitHub بررسی می‌کند</string>
+    <string name="settings_update_channel">کانال به‌روزرسانی</string>
+    <string name="update_channel_stable">پایدار</string>
+    <string name="update_channel_stable_desc">نسخه‌های رسمی منتشرشده در GitHub</string>
+    <string name="update_channel_alpha">آزمایشی (Alpha)</string>
+    <string name="update_channel_alpha_desc">ساخت‌های آزمایشی پیوسته از شاخه main (Prerelease-Alpha)</string>
     <string name="settings_updates_play">صفحهٔ Meow را در Google Play باز می‌کند</string>
     <string name="settings_update_latest">از آخرین نسخه استفاده می‌کنید (\u2068%1$s\u2069)</string>
     <string name="settings_update_failed">بررسی به‌روزرسانی ناموفق بود: \u2068%1$s\u2069</string>

@@ -262,6 +262,12 @@
     <string name="settings_version_unavailable">မရနိုင်ပါ</string>
     <string name="settings_check_updates">အပ်ဒိတ် စစ်ဆေးရန်</string>
     <string name="settings_updates_github">GitHub တွင် နောက်ဆုံးထုတ် ဗားရှင်းကို စစ်ဆေးသည်</string>
+    <string name="settings_updates_github_alpha">GitHub တွင် နောက်ဆုံး Prerelease-Alpha ကို စစ်ဆေးသည်</string>
+    <string name="settings_update_channel">အပ်ဒိတ်ချန်နယ်</string>
+    <string name="update_channel_stable">တည်ငြိမ်ဗားရှင်း</string>
+    <string name="update_channel_stable_desc">GitHub တရားဝင်ထုတ်ဝေမှုများ</string>
+    <string name="update_channel_alpha">စမ်းသပ်ဗားရှင်း (Alpha)</string>
+    <string name="update_channel_alpha_desc">main မှ အဆက်မပြတ်တည်ဆောက်မှုများ (Prerelease-Alpha)</string>
     <string name="settings_updates_play">Google Play တွင် Meow ကို ဖွင့်သည်</string>
     <string name="settings_update_latest">နောက်ဆုံး ဗားရှင်း (%1$s) ကို သုံးနေပါပြီ</string>
     <string name="settings_update_failed">အပ်ဒိတ် စစ်ဆေး၍ မရပါ: %1$s</string>

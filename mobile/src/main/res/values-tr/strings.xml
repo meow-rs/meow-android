@@ -265,6 +265,12 @@
     <string name="settings_version_unavailable">Mevcut değil</string>
     <string name="settings_check_updates">Güncellemeleri kontrol et</string>
     <string name="settings_updates_github">En son sürümü GitHub\'dan sorgular</string>
+    <string name="settings_updates_github_alpha">En son Prerelease-Alpha sürümünü GitHub\'dan sorgular</string>
+    <string name="settings_update_channel">Güncelleme kanalı</string>
+    <string name="update_channel_stable">Kararlı</string>
+    <string name="update_channel_stable_desc">Resmi GitHub sürümleri</string>
+    <string name="update_channel_alpha">Alfa</string>
+    <string name="update_channel_alpha_desc">main dalından sürekli derlemeler (Prerelease-Alpha)</string>
     <string name="settings_updates_play">Meow uygulamasını Google Play\'de açar</string>
     <string name="settings_update_latest">En son sürümü kullanıyorsunuz (%1$s)</string>
     <string name="settings_update_failed">Güncellemeler kontrol edilemedi: %1$s</string>

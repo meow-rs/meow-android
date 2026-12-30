@@ -281,6 +281,12 @@
     <string name="settings_version_unavailable">Недоступно</string>
     <string name="settings_check_updates">Проверить обновления</string>
     <string name="settings_updates_github">Ищет последний выпуск на GitHub</string>
+    <string name="settings_updates_github_alpha">Ищет последнюю сборку Prerelease-Alpha на GitHub</string>
+    <string name="settings_update_channel">Канал обновлений</string>
+    <string name="update_channel_stable">Стабильный</string>
+    <string name="update_channel_stable_desc">Официальные релизы на GitHub</string>
+    <string name="update_channel_alpha">Альфа</string>
+    <string name="update_channel_alpha_desc">Тестовые сборки из ветки main (Prerelease-Alpha)</string>
     <string name="settings_updates_play">Открывает Meow в Google Play</string>
     <string name="settings_update_latest">У вас последняя версия (%1$s)</string>
     <string name="settings_update_failed">Не удалось проверить обновления: %1$s</string>

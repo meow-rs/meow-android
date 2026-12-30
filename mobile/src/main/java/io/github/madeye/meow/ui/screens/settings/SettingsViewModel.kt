@@ -11,9 +11,10 @@ import io.github.madeye.meow.preference.ExitIpPreference
 import io.github.madeye.meow.preference.Ipv6Preference
 import io.github.madeye.meow.preference.ThemeMode
 import io.github.madeye.meow.preference.ThemeModePreference
-import io.github.madeye.meow.ui.util.AppVersions
+import io.github.madeye.meow.preference.UpdateChannel
+import io.github.madeye.meow.preference.UpdateChannelPreference
 import io.github.madeye.meow.update.AppRelease
-import io.github.madeye.meow.update.isNewerVersion
+import io.github.madeye.meow.update.isUpdateAvailable
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,8 @@ data class SettingsUiState(
     /** Settings' "Start on boot" switch: connect the VPN once the device boots. */
     val startOnBoot: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Active GitHub Releases update channel (non-Play builds only). */
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     /** An update check is waiting on GitHub. */
     val checkingForUpdate: Boolean = false,
     /** A newer release the last check found, until the user answers its dialog. */
@@ -60,18 +63,20 @@ sealed interface SettingsEvent {
 }
 
 class SettingsViewModel(
-    private val versions: AppVersions,
+    private val readVersions: suspend () -> Pair<String, String>,
     private val exitIp: ExitIpPreference,
     private val builtinDns: BuiltinDnsPreference,
     private val captivePortal: CaptivePortalPreference,
     private val ipv6: Ipv6Preference,
     private val theme: ThemeModePreference,
+    private val updateChannel: UpdateChannelPreference,
     private val startOnBoot: StartOnBootPreference,
     /**
-     * The newest GitHub release. Null in the Play build, which may only
-     * update through Play: the route opens the store listing instead.
+     * The newest GitHub release for the active [UpdateChannel]. Null in the
+     * Play build, which may only update through Play: the route opens the
+     * store listing instead.
      */
-    private val latestRelease: (suspend () -> AppRelease)?,
+    private val latestRelease: (suspend (UpdateChannel) -> AppRelease)?,
     private val installedVersion: String,
 ) : ViewModel() {
 
@@ -93,13 +98,15 @@ class SettingsViewModel(
         SwitchPositions(showExitIp == true, builtin != false, portal, onBoot, ipv6On)
     }
 
+    private val appearanceAndChannel = combine(theme.mode, updateChannel.channel, ::Pair)
+
     val uiState: StateFlow<SettingsUiState> = combine(
         versionPair,
         switches,
         checking,
         update,
-        theme.mode,
-    ) { (app, engine), switches, isChecking, newer, mode ->
+        appearanceAndChannel,
+    ) { (app, engine), switches, isChecking, newer, (mode, channel) ->
         SettingsUiState(
             appVersion = app,
             engineVersion = engine,
@@ -110,13 +117,14 @@ class SettingsViewModel(
             ipv6 = switches.ipv6,
             startOnBoot = switches.startOnBoot,
             themeMode = mode,
+            updateChannel = channel,
             checkingForUpdate = isChecking,
             update = newer,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     init {
-        viewModelScope.launch { versionPair.value = versions.read() }
+        viewModelScope.launch { versionPair.value = readVersions() }
         viewModelScope.launch {
             builtinDns.applyFailures.collect { _events.tryEmit(SettingsEvent.BuiltinDnsFailed(it)) }
         }
@@ -136,6 +144,8 @@ class SettingsViewModel(
 
     fun onThemeModeChange(mode: ThemeMode) = theme.set(mode)
 
+    fun onUpdateChannelChange(channel: UpdateChannel) = updateChannel.set(channel)
+
     fun onStartOnBootChange(enabled: Boolean) = startOnBoot.set(enabled)
 
     /** A tap on "Check for updates"; ignored while a check is already running. */
@@ -143,10 +153,11 @@ class SettingsViewModel(
         val fetch = latestRelease ?: return
         if (checking.value) return
         checking.value = true
+        val channel = updateChannel.channel.value
         viewModelScope.launch {
             try {
-                val release = fetch()
-                if (isNewerVersion(release.version, installedVersion)) {
+                val release = fetch(channel)
+                if (isUpdateAvailable(release, installedVersion, channel)) {
                     update.value = release
                 } else {
                     _events.tryEmit(SettingsEvent.UpToDate(installedVersion))

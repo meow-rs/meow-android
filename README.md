@@ -12,7 +12,7 @@ An iOS port is in public beta — see [madeye/meow-ios](https://github.com/madey
 [<img src="https://img.shields.io/badge/Download_from-GitHub-333?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub" height="80">](https://github.com/madeye/meow/releases/latest)
 [<img src="https://img.shields.io/badge/iOS-TestFlight_Beta-0070F5?style=for-the-badge&logo=apple&logoColor=white" alt="Join the iOS TestFlight public beta" height="80">](https://testflight.apple.com/join/nnDAn7ZH)
 
-Untested builds of the latest `main` (arm64-v8a) are attached as the `meow-arm64-v8a-apk` artifact of each [APK workflow run](https://github.com/meow-rs/meow-android/actions/workflows/apk.yml). Each one is signed with a throwaway key, so uninstall any other Meow build before installing it.
+Untested rolling builds of the latest `main` (arm64-v8a) are published to the [Prerelease-Alpha](https://github.com/meow-rs/meow-android/releases/tag/Prerelease-Alpha) pre-release by the [APK workflow](https://github.com/meow-rs/meow-android/actions/workflows/apk.yml) and signed with the release key (so they update a GitHub release in place). PR builds remain Actions artifacts signed with a throwaway key.
 
 ## Architecture
 

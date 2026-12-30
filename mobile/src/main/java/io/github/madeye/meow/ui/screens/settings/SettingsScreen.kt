@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -55,6 +56,7 @@ import io.github.madeye.meow.BuildConfig
 import io.github.madeye.meow.R
 import io.github.madeye.meow.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.madeye.meow.preference.ThemeMode
+import io.github.madeye.meow.preference.UpdateChannel
 import io.github.madeye.meow.ui.components.GlassCard
 import io.github.madeye.meow.ui.components.NavRow
 import io.github.madeye.meow.ui.components.SectionHeader
@@ -72,12 +74,14 @@ fun SettingsScreen(
     onIpv6Change: (Boolean) -> Unit,
     onStartOnBootChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onUpdateChannelChange: (UpdateChannel) -> Unit,
     onCheckForUpdates: () -> Unit,
     onPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val unavailable = stringResource(R.string.settings_version_unavailable)
     var themeDialog by remember { mutableStateOf(false) }
+    var updateChannelDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -111,7 +115,11 @@ fun SettingsScreen(
                 icon = Icons.Filled.SystemUpdate,
                 onClick = onCheckForUpdates,
                 subtitle = stringResource(
-                    if (BuildConfig.PLAY_STORE) R.string.settings_updates_play else R.string.settings_updates_github,
+                    when {
+                        BuildConfig.PLAY_STORE -> R.string.settings_updates_play
+                        state.updateChannel == UpdateChannel.ALPHA -> R.string.settings_updates_github_alpha
+                        else -> R.string.settings_updates_github
+                    },
                 ),
                 trailing = if (state.checkingForUpdate) {
                     { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
@@ -119,6 +127,16 @@ fun SettingsScreen(
                     null
                 },
             )
+            if (!BuildConfig.PLAY_STORE) {
+                HorizontalDivider(color = MaterialTheme.meow.border)
+                NavRow(
+                    title = stringResource(R.string.settings_update_channel),
+                    icon = Icons.Filled.NewReleases,
+                    onClick = { updateChannelDialog = true },
+                    subtitle = stringResource(state.updateChannel.labelRes),
+                    modifier = Modifier.testTag("settings_update_channel"),
+                )
+            }
             HorizontalDivider(color = MaterialTheme.meow.border)
             NavRow(
                 title = stringResource(R.string.settings_theme),
@@ -258,6 +276,50 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (!BuildConfig.PLAY_STORE && updateChannelDialog) {
+        AlertDialog(
+            onDismissRequest = { updateChannelDialog = false },
+            title = { Text(stringResource(R.string.settings_update_channel)) },
+            // Picking a row applies and closes; no confirm button.
+            confirmButton = {},
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    UpdateChannel.entries.forEach { channel ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = channel == state.updateChannel,
+                                    role = Role.RadioButton,
+                                ) {
+                                    onUpdateChannelChange(channel)
+                                    updateChannelDialog = false
+                                }
+                                .padding(vertical = 10.dp)
+                                .testTag("update_channel_${channel.toWire()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Null: the row's selectable owns the click.
+                            RadioButton(selected = channel == state.updateChannel, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(channel.labelRes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(channel.descRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.meow.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
 }
 
 /** The string naming the mode in Settings' row and picker. */
@@ -266,6 +328,18 @@ private val ThemeMode.labelRes: Int
         ThemeMode.SYSTEM -> R.string.theme_mode_system
         ThemeMode.LIGHT -> R.string.theme_mode_light
         ThemeMode.DARK -> R.string.theme_mode_dark
+    }
+
+private val UpdateChannel.labelRes: Int
+    get() = when (this) {
+        UpdateChannel.STABLE -> R.string.update_channel_stable
+        UpdateChannel.ALPHA -> R.string.update_channel_alpha
+    }
+
+private val UpdateChannel.descRes: Int
+    get() = when (this) {
+        UpdateChannel.STABLE -> R.string.update_channel_stable_desc
+        UpdateChannel.ALPHA -> R.string.update_channel_alpha_desc
     }
 
 /** [NavRow]'s rhythm with a switch in place of the chevron; the whole row toggles. */

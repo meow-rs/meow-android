@@ -44,4 +44,9 @@ object DataStore {
         get() = prefs.getString("themeMode", "system") ?: "system"
         set(value) = prefs.edit().putString("themeMode", value).apply()
 
+    /** Update channel for non-Play GitHub checks; an [UpdateChannel] wire value. */
+    var updateChannel: String
+        get() = prefs.getString("updateChannel", "stable") ?: "stable"
+        set(value) = prefs.edit().putString("updateChannel", value).apply()
+
 }

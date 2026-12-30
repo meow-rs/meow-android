@@ -1,6 +1,7 @@
 package io.github.madeye.meow.update
 
 import io.github.madeye.meow.api.awaitBody
+import io.github.madeye.meow.preference.UpdateChannel
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,7 @@ import okhttp3.Request
 
 /** A published release of the app on GitHub. */
 data class AppRelease(
-    /** The tag without its `v`, e.g. `1.0.9`. */
+    /** The tag without its `v`, e.g. `1.0.9` or `1.0.12+alpha.b7925b7`. */
     val version: String,
     /** The release notes as written, in Markdown; empty when there are none. */
     val notes: String,
@@ -32,18 +33,23 @@ data class AppRelease(
  * Asks the GitHub API for the newest release of the app — the update channel
  * of every build but the Play one, which may only update through Play.
  *
- * `/releases/latest` already leaves out drafts and pre-releases. Without a
- * token GitHub allows 60 calls an hour per address, plenty for a check that
- * only runs on tap; behind a shared exit address the limit can still run out,
- * so that refusal gets its own message.
+ * `/releases/latest` already leaves out drafts and pre-releases (for
+ * [UpdateChannel.STABLE]); [UpdateChannel.ALPHA] queries the rolling
+ * `Prerelease-Alpha` tag instead. Without a token GitHub allows 60 calls an
+ * hour per address, plenty for a check that only runs on tap; behind a shared
+ * exit address the limit can still run out, so that refusal gets its own
+ * message.
  */
 class GitHubReleases(
     private val userAgent: String,
     private val url: HttpUrl = LATEST_URL.toHttpUrl(),
+    private val alphaUrl: HttpUrl = ALPHA_URL.toHttpUrl(),
     private val client: OkHttpClient = defaultClient(),
 ) {
     companion object {
         const val LATEST_URL = "https://api.github.com/repos/meow-rs/meow-android/releases/latest"
+        const val ALPHA_URL =
+            "https://api.github.com/repos/meow-rs/meow-android/releases/tags/Prerelease-Alpha"
         const val TIMEOUT_MS = 15_000L
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
@@ -52,9 +58,13 @@ class GitHubReleases(
     }
 
     /** Throws [IOException] when GitHub could not be reached or gave no usable answer. */
-    suspend fun latest(): AppRelease = withContext(Dispatchers.IO) {
+    suspend fun latest(channel: UpdateChannel = UpdateChannel.STABLE): AppRelease = withContext(Dispatchers.IO) {
+        val targetUrl = when (channel) {
+            UpdateChannel.STABLE -> url
+            UpdateChannel.ALPHA -> alphaUrl
+        }
         val request = Request.Builder()
-            .url(url)
+            .url(targetUrl)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             // GitHub rejects API calls without one.
@@ -70,7 +80,11 @@ class GitHubReleases(
             response.body?.string().orEmpty()
         }
         try {
-            parseRelease(Json.parseToJsonElement(body).jsonObject)
+            val json = Json.parseToJsonElement(body).jsonObject
+            when (channel) {
+                UpdateChannel.STABLE -> parseRelease(json)
+                UpdateChannel.ALPHA -> parseAlphaRelease(json)
+            }
         } catch (e: IllegalArgumentException) {
             // Not JSON (a captive portal's page), or not an object.
             throw IOException("GitHub: unreadable answer", e)
@@ -88,21 +102,92 @@ internal fun parseRelease(json: JsonObject): AppRelease {
     val tag = json.string("tag_name") ?: throw IOException("GitHub: release has no tag")
     val version = tag.removePrefix("v")
     if (Version.parse(version) == null) throw IOException("GitHub: unrecognised release tag $tag")
-    val apks = (json["assets"] as? JsonArray).orEmpty().mapNotNull { element ->
+    return AppRelease(
+        version = version,
+        notes = json.string("body").orEmpty(),
+        pageUrl = json.string("html_url") ?: throw IOException("GitHub: release has no page"),
+        apkUrl = selectApkUrl(json),
+    )
+}
+
+/**
+ * Parses the rolling `Prerelease-Alpha` release produced by `apk.yml`.
+ *
+ * Extracts the stamped version (`1.0.12+alpha.b7925b7`) from the release body
+ * when present, falling back to `alpha.<sha>` from the release title
+ * (`Prerelease-Alpha (b7925b7)`), APK filename (`meow-alpha-b7925b7-…apk`),
+ * or a commit-SHA `target_commitish`.
+ */
+internal fun parseAlphaRelease(json: JsonObject): AppRelease {
+    val notes = json.string("body").orEmpty()
+    val pageUrl = json.string("html_url") ?: throw IOException("GitHub: release has no page")
+    val apks = parseApkAssets(json)
+    val version = ALPHA_BODY_VERSION.find(notes)?.groupValues?.get(1)
+        ?: extractAlphaShaFromRelease(json, apks)?.let { "alpha.$it" }
+        ?: throw IOException("GitHub: unrecognised alpha release")
+    return AppRelease(
+        version = version,
+        notes = notes,
+        pageUrl = pageUrl,
+        apkUrl = selectApkUrl(apks),
+    )
+}
+
+private fun parseApkAssets(json: JsonObject): List<Pair<String, String>> =
+    (json["assets"] as? JsonArray).orEmpty().mapNotNull { element ->
         val asset = element as? JsonObject ?: return@mapNotNull null
         val name = asset.string("name") ?: return@mapNotNull null
         val download = asset.string("browser_download_url") ?: return@mapNotNull null
         (name to download).takeIf { name.endsWith(".apk", ignoreCase = true) }
     }
-    return AppRelease(
-        version = version,
-        notes = json.string("body").orEmpty(),
-        pageUrl = json.string("html_url") ?: throw IOException("GitHub: release has no page"),
-        // Should per-ABI APKs ever sit beside the universal one, only the
-        // universal one is sure to install.
-        apkUrl = (apks.firstOrNull { (name, _) -> "universal" in name } ?: apks.firstOrNull())?.second,
-    )
+
+private fun selectApkUrl(json: JsonObject): String? = selectApkUrl(parseApkAssets(json))
+
+private fun selectApkUrl(apks: List<Pair<String, String>>): String? =
+    // Should per-ABI APKs ever sit beside the universal one, only the
+    // universal one is sure to install.
+    (apks.firstOrNull { (name, _) -> "universal" in name } ?: apks.firstOrNull())?.second
+
+private fun extractAlphaShaFromRelease(json: JsonObject, apks: List<Pair<String, String>>): String? {
+    val titleSha = json.string("name")?.let { ALPHA_TITLE_SHA.find(it)?.groupValues?.get(1) }
+    if (titleSha != null) return titleSha.lowercase()
+    val assetSha = apks.firstNotNullOfOrNull { (name, _) ->
+        ALPHA_ASSET_SHA.find(name)?.groupValues?.get(1)
+    }
+    if (assetSha != null) return assetSha.lowercase()
+    val target = json.string("target_commitish")
+    if (target != null && HEX_COMMIT_SHA.matches(target)) return target.take(7).lowercase()
+    return null
 }
+
+/**
+ * Whether [release] should be offered as an update over [installed] on
+ * [channel].
+ *
+ * - [UpdateChannel.STABLE]: strict SemVer comparison via [isNewerVersion].
+ * - [UpdateChannel.ALPHA]: offers the rolling `Prerelease-Alpha` build
+ *   whenever its commit SHA differs from the installed `+alpha.<sha>` build
+ *   (including upgrading from a stable release of the same or earlier base
+ *   version), while refusing an alpha whose base version is strictly older
+ *   than [installed].
+ */
+fun isUpdateAvailable(
+    release: AppRelease,
+    installed: String,
+    channel: UpdateChannel = UpdateChannel.STABLE,
+): Boolean {
+    if (channel == UpdateChannel.STABLE) {
+        return isNewerVersion(release.version, installed)
+    }
+    if (isNewerVersion(installed, release.version)) return false
+    if (isNewerVersion(release.version, installed)) return true
+    val candidateSha = extractAlphaSha(release.version) ?: return false
+    val installedSha = extractAlphaSha(installed)
+    return !candidateSha.equals(installedSha, ignoreCase = true)
+}
+
+internal fun extractAlphaSha(version: String): String? =
+    ALPHA_VERSION_SHA.find(version.trim())?.groupValues?.get(1)?.lowercase()
 
 /**
  * Whether [candidate] is a newer version than [installed]. Versions compare
@@ -163,6 +248,12 @@ private class Version(val numbers: List<Long>, val preRelease: List<String>) : C
         }
     }
 }
+
+private val ALPHA_BODY_VERSION = Regex("""Version:\s*`?(\d+(?:\.\d+)*\+alpha\.[0-9a-fA-F]{7,40})`?""")
+private val ALPHA_TITLE_SHA = Regex("""\(([0-9a-fA-F]{7,40})\)""")
+private val ALPHA_ASSET_SHA = Regex("""alpha-([0-9a-fA-F]{7,40})""", RegexOption.IGNORE_CASE)
+private val ALPHA_VERSION_SHA = Regex("""(?:^|\+)alpha\.([0-9a-fA-F]{7,40})$""", RegexOption.IGNORE_CASE)
+private val HEX_COMMIT_SHA = Regex("""[0-9a-fA-F]{7,40}""")
 
 private fun JsonObject.string(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
