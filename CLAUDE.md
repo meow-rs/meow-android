@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents (Claude Code, Codex, etc.) when working with code in this repository.
 
 ## Build Commands
 
@@ -56,6 +56,21 @@ cd core/src/main/rust/meow-android-ffi && cargo fmt --check && cd -
 ```
 
 Run Android lint and the unit tests after Kotlin changes, clippy/rustfmt after Rust changes.
+
+## UI Verification & PR Screenshots
+
+**Any PR that adds or changes user-visible UI (screens, dialogs, rows, banners, badges, icons, navigation, or copy/layout) should include screenshot verification of the rendered result.**
+
+- **Include screenshots in the PR whenever possible**: attach or embed before/after or key-state screenshots in the PR description under `## Screenshots / Visual Verification`. If your environment can only use `gh` CLI (which cannot upload binary attachments to PR descriptions), present the rendered screenshots directly to the reviewer/user and summarize what was visually verified in the PR body. **Never commit temporary screenshot PNGs, scratch tests, or temporary Gradle dependencies into the repository.**
+- **For non-UI PRs** (pure Rust, VPN/engine logic, CI workflows, docs), mark the screenshot section `N/A (non-UI change)`.
+- **What to visually check before pushing**:
+  - **Narrow viewports & English/non-CJK labels** (e.g. `w360dp-h800dp` in `en-rUS`, plus `zh-rCN` or the affected locale): confirm labels never wrap mid-word (e.g. `Versio\nn`), rows stay aligned, and long dynamic values (alpha versions, domains, IPs, URLs) truncate or wrap cleanly.
+  - **Light & Dark themes**: verify both `MeowTheme(darkTheme = false)` and `MeowTheme(darkTheme = true)` for text contrast, card borders, badges, and modal backdrops.
+  - **Interactive states**: cover dialogs, dropdowns/menus, empty vs populated lists, and validation errors when touched.
+  - **Inspect every rendered image yourself** before sharing — never attach unchecked screenshots.
+- **How to capture screenshots**:
+  - **Emulator or physical device**: `adb exec-out screencap -p > screenshot.png`.
+  - **Headless / no-emulator environments**: render the composable inside a temporary Robolectric (`@GraphicsMode(GraphicsMode.Mode.NATIVE)`) + `createAndroidComposeRule<ComponentActivity>()` unit test with device `qualifiers` (such as `en-rUS-w360dp-h800dp-xxhdpi` and `zh-rCN-w412dp-h915dp-xxhdpi`), drawing `activity.window.decorView` (and any `WindowManagerGlobal.mViews` dialog/popup roots) directly onto a `Canvas(bitmap)` — Compose's `onRoot().captureToImage()` times out under Robolectric. Revert temporary `mobile/build.gradle.kts` edits and delete the temporary test immediately after capturing.
 
 ## Releases
 
