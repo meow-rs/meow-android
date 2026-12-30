@@ -52,9 +52,10 @@ object BaseService {
             }
         @Volatile var meowInstance: MeowInstance? = null
         var notification: ServiceNotification? = null
-        var closeReceiverRegistered = false
+        var closeReceiver: android.content.BroadcastReceiver? = null
         val binder = Binder(this)
         var connectingJob: Job? = null
+        internal val session = VpnSession()
 
         /**
          * A reload arrived mid-start; [Interface.reloadIfChanged] runs again
@@ -63,14 +64,26 @@ object BaseService {
          */
         var reloadPending = false
 
-        val closeReceiver = object : android.content.BroadcastReceiver() {
+        fun newCloseReceiver() = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (this !== closeReceiver || session.retired) return
                 when (intent?.action) {
                     Intent.ACTION_SHUTDOWN -> {}
                     Action.RELOAD -> service.reloadIfChanged()
                     else -> service.stopRunner()
                 }
             }
+        }
+
+        fun unregisterCloseReceiver() {
+            val receiver = closeReceiver ?: return
+            closeReceiver = null
+            (service as Context).unregisterReceiver(receiver)
+        }
+
+        fun dismissNotification() {
+            notification?.destroy()
+            notification = null
         }
 
         fun changeState(s: State, msg: String? = null) {
@@ -251,51 +264,38 @@ object BaseService {
                 // it would not bring it back either. Nothing will start behind
                 // the notification stopRunner kept for the restart, so drop it.
                 Timber.w(e, "restart refused")
-                data.notification?.destroy()
-                data.notification = null
+                data.dismissNotification()
             } catch (e: SecurityException) {
                 // A refused launch (see [VpnService.start]); not expected
                 // here, as :vpn is already running, but handled the same.
                 Timber.w(e, "restart refused")
-                data.notification?.destroy()
-                data.notification = null
+                data.dismissNotification()
             }
         }
 
-        fun killProcesses(scope: CoroutineScope) {
-            data.meowInstance?.stop()
-            data.meowInstance = null
-        }
+        suspend fun killProcesses()
 
         fun stopRunner(restart: Boolean = false, msg: String? = null) {
-            if (data.state == State.Stopping) return
-            data.changeState(State.Stopping)
-            if (restart) data.notification?.showConnecting()
+            // onRevoke can arrive on Binder. Serialize the decision on Main
+            // and let teardown outlive the service and its connecting job.
             GlobalScope.launch(Dispatchers.Main.immediate) {
+                val data = data
+                if (!data.session.beginStop(restart)) return@launch
+                data.changeState(State.Stopping)
+                if (restart) data.notification?.showConnecting()
                 data.connectingJob?.cancelAndJoin()
-                this@Interface as Service
-                coroutineScope {
-                    killProcesses(this)
-                    val data = data
-                    if (data.closeReceiverRegistered) {
-                        unregisterReceiver(data.closeReceiver)
-                        data.closeReceiverRegistered = false
-                    }
+                val failure = runCatching { killProcesses() }.exceptionOrNull()
+                if (failure != null) Timber.w(failure, "VPN teardown failed")
+                data.unregisterCloseReceiver()
+
+                // No suspension between releasing the engine and Stopped.
+                // Only a live reload keeps the foreground notification.
+                val restartNow = data.session.finishStop() && failure == null
+                if (!restartNow) data.dismissNotification()
+                data.changeState(State.Stopped, failure?.localizedMessage ?: msg)
+                if (!data.session.retired) {
+                    if (restartNow) startRunner() else (this@Interface as Service).stopSelf()
                 }
-                // A restart keeps the notification, and so the foreground:
-                // dropping it would flash it away and leave the next start to
-                // promote the service anew, which Android 12+ may refuse while
-                // the app is in the background. Otherwise it is torn down here
-                // rather than in the block above, which can suspend: a start
-                // arriving meanwhile is answered with this notification (see
-                // onStartCommand) and then ignored, so it must still be
-                // removed. Nothing suspends from here to Stopped.
-                if (!restart) {
-                    data.notification?.destroy()
-                    data.notification = null
-                }
-                data.changeState(State.Stopped, msg)
-                if (restart) startRunner() else stopSelf()
             }
         }
 
@@ -303,6 +303,7 @@ object BaseService {
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             val data = data
+            if (data.session.retired) return Service.START_NOT_STICKY
             // Starts arrive through startForegroundService (see
             // VpnService.start), whose watchdog kills :vpn unless
             // startForeground() follows within seconds — so answer it before
@@ -320,9 +321,8 @@ object BaseService {
             // START_NOT_STICKY while the UI is still bound. Connecting on it
             // would turn a VPN the user just stopped back on whenever the stop
             // is what killed :vpn, so it only takes the notification down.
-            if (intent == null) {
-                notification.destroy()
-                data.notification = null
+            if (intent == null || !data.session.claim()) {
+                data.dismissNotification()
                 (this as Service).stopSelf(startId)
                 return Service.START_NOT_STICKY
             }
@@ -337,13 +337,14 @@ object BaseService {
 
             data.meowInstance = MeowInstance(profile)
 
-            if (!data.closeReceiverRegistered) {
-                ContextCompat.registerReceiver(this, data.closeReceiver, IntentFilter().apply {
+            if (data.closeReceiver == null) {
+                val receiver = data.newCloseReceiver()
+                ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
                     addAction(Action.RELOAD)
                     addAction(Intent.ACTION_SHUTDOWN)
                     addAction(Action.CLOSE)
                 }, ContextCompat.RECEIVER_NOT_EXPORTED)
-                data.closeReceiverRegistered = true
+                data.closeReceiver = receiver
             }
 
             data.changeState(State.Connecting)
